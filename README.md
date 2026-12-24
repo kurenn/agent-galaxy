@@ -52,6 +52,11 @@ name people or clients. `--min-facts 2` keeps only entities with at least two fa
 also drops most of the noise; `--hide "name,other"` leaves out stars by name, of any kind
 (entities, projects, channels, tools, skills); `--no-memory` leaves memory out entirely.
 
+`--hide` ignores case and surrounding spaces, and takes a long memory name either in full or as
+the shortened label on the page. It matches whole names only, and splits on commas, so a name
+containing a comma cannot be hidden this way. A name that matches no star it can leave out is
+reported on stderr; check those before publishing.
+
 ## What you are looking at
 
 | Star | Size | Source |

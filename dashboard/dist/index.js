@@ -339,7 +339,10 @@
         const flatten = flattenForce(SHAPES[shapeRef.current].flat);
         space.current = { THREE: THREE, tex: tex, dust: dust, flatten: flatten };
 
-        let linked = SDK.deepLinks && location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : "";
+        let linked = "";
+        try {
+          if (SDK.deepLinks) linked = decodeURIComponent(location.hash.slice(1));
+        } catch (e) { /* a malformed hash names no star */ }
         function focus(n) {
           setSelected(n);
           g.controls().autoRotate = false;

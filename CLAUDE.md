@@ -32,9 +32,11 @@ Hermes web dashboard, and a static site exported with `export.py`.
 | Export a site | `python3 export.py --hermes-home ~/.hermes --out galaxy-site` |
 | Preview it | `python3 -m http.server -d galaxy-site 8000` |
 
-There is no CI and no JavaScript test. The self-check at the bottom of `galaxy_graph.py` is the
-only automated test, so add cases there for graph changes. Check front-end changes in a browser
-on an exported site; that covers `index.js` but not the dashboard's own page.
+CI (`.github/workflows/ci.yml`) runs the self-check, the JavaScript parse and a version match on
+pull requests and pushes to `main`. There is no JavaScript test. The self-check at the bottom of
+`galaxy_graph.py` is the only behaviour test, so add cases there for graph changes. Check
+front-end changes in a browser on an exported site; that covers `index.js` but not the
+dashboard's own page.
 
 ## Conventions
 
@@ -68,7 +70,7 @@ this repository does not ship one yet, so the tab does not appear there (issue #
 
 ## Releasing
 
-- The version is written in both `plugin.yaml` and `dashboard/manifest.json`. Bump both.
+- The version is written in both `plugin.yaml` and `dashboard/manifest.json`. Bump both; CI checks that they match.
 - Pushing to `main` does not reach catalog users. The Hermes catalog installs the exact commit
   pinned in `plugin-catalog/agent-galaxy.yaml` in `NousResearch/hermes-agent`, and moving that pin
   is a pull request there, with `version` and the `image` URL updated to match. A privacy or
