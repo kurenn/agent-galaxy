@@ -35,6 +35,26 @@ def folder_name(cwd):  # either separator on every platform: a whole Windows pat
     return re.split(r"[\\/]", cwd.rstrip("\\/"))[-1]
 
 
+# A path written in a memory name: /x, ~/x, C:\x, \\host\x or file:///x. Other URLs match first, to be kept.
+_PATH = re.compile(r"""(?<![\w/\\.~)\]}>+#%&*-])(?:(?P<url>(?!file:)[A-Za-z][\w+.-]+://\S*)|(?:file://)?"""
+                   r"""(?:/(?=[^\s/"')\]},;:|])|~(?:[A-Za-z_][\w.-]*)?[\\/]|[A-Za-z]:[\\/]|\\\\(?=\w))\S*)""")
+
+
+def cut_paths(label):  # public exports: each path keeps only its last folder or file name
+    def last(m):
+        path = m[0].rstrip("\"'`)]}>,;:.!?*…")  # punctuation after a path is not part of it
+        return m[0] if m["url"] else folder_name(path) + m[0][len(path):]
+
+    start = _PATH.match(label.strip())
+    if start and not start["url"]:  # a name that begins as a path may hold spaces: all of it is the path
+        return folder_name(label.strip())
+    return _PATH.sub(last, label)
+
+
+def _short(name):  # the cap on memory labels
+    return name if len(name) <= 48 else name[:47] + "…"
+
+
 def _ro(home, name):
     path = Path(home) / name
     if not path.exists():
@@ -161,12 +181,12 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
             for eid, label, etype, born in mem.execute(
                     "select entity_id, name, entity_type, cast(strftime('%s', created_at) as real) from entities"):
                 facts = facts_by_entity.get(eid, [])
-                short = label if len(label) <= 48 else label[:47] + "…"
-                # The full name, or the label as copied from the page. Checked before min_facts so
+                private_label, public_label = _short(label), _short(cut_paths(label))  # cut first, then cap
+                # The full name, or either label as copied from a page. Checked before min_facts so
                 # that a name it already dropped is not reported as unmatched.
-                if hides(label, short) or len(facts) < min_facts:
+                if hides(label, private_label, public_label) or len(facts) < min_facts:
                     continue
-                node(f"entity:{eid}", short, "memory", len(facts), born, type=etype, **({} if public else {"facts": facts[:5]}))
+                node(f"entity:{eid}", public_label if public else private_label, "memory", len(facts), born, type=etype, **({} if public else {"facts": facts[:5]}))
                 link("hub:memory", f"entity:{eid}", "member")
                 for word in set(re.findall(r"[\w-]+", label.lower())) & project_by_name.keys():
                     link(f"entity:{eid}", project_by_name[word], "about", len(facts))  # names a project
@@ -233,7 +253,7 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
             "insert into messages values (1,'s','tool','read',null,5),(2,'s','tool','write',null,9);")
         sdb.commit(); sdb.close()
         g = build(d, public=True)
-        assert not any("/" in str(v) for n in g["nodes"] for v in (n["id"], *n["detail"].values())), "path leaked"
+        assert not any("/" in str(v) for n in g["nodes"] for v in (n["id"], n["label"], *n["detail"].values())), "path leaked"
         assert not any("/" in l["source"] + l["target"] for l in g["links"]), "path leaked in a link"
         assert {n["id"]: n["born"] for n in g["nodes"]}["tool:write"] == 9
 
@@ -318,4 +338,44 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
             json.dumps(g, ensure_ascii=False).encode("utf-8")
             skills = {n["label"]: n["count"] for n in g["nodes"] if n["group"] == "skill"}
             assert skills["good"] == 6 and len(skills) == 2, skills
+
+        paths = {  # memory name: its public label
+            "/home/alice/secret/project": "project", "/home/alice/secret/project/": "project", "~/code/app": "app",
+            "~alice/code/app": "app", r"C:\Users\alice\app": "app", "C:/Users/alice/app/": "app",
+            r"\\nas\alice\share": "share", "/home/alice/My Documents/plan": "plan",
+            "notes in /home/alice/secret/project today": "notes in project today",
+            r"see (C:\Users\alice\app" "\\" r"), then ~/code/tool.": "see (app), then tool.",
+            "cwd=/home/alice/app, file:///home/alice/todo.txt": "cwd=app, todo.txt",
+            "x" * 30 + " /home/alice/secret/deeper/project": "x" * 30 + " project",  # the cap would cut the path
+        }
+        slashed = ["and/or", "kurenn/agent-galaxy", "https://example.com/a/b", "24/7", "C++/CLI", "TCP / IP",
+                   "https://example.com/g/-/issues?next=/a"]
+        names = [*paths, *slashed]
+        db = sqlite3.connect(Path(d) / "memory_store.db")
+        db.executemany("insert into entities values (?,?,'x',null)", enumerate(names, 100))
+        db.executemany("insert into fact_entities values (1,?)", [(i,) for i in range(100, 100 + len(names))])
+        db.commit(); db.close()
+
+        def shown(g):
+            found = {n["id"]: n["label"] for n in g["nodes"]}
+            return {name: found.get(f"entity:{i}") for i, name in enumerate(names, 100)}
+
+        def cap(name):
+            return name if len(name) <= 48 else name[:47] + "…"
+
+        g = build(d, public=True)
+        assert shown(g) == {**paths, **{n: n for n in slashed}}, shown(g)
+        for n in g["nodes"]:
+            for v in (n["id"], n["label"], *n["detail"].values()):
+                assert n["label"] in slashed or not re.search(r"[\\/]", str(v)), f"path leaked: {v}"
+        assert "alice" not in json.dumps(g), "path leaked"
+        assert shown(build(d)) == {n: cap(n) for n in names}  # private labels are untouched
+        about = {(l["source"], l["target"]) for l in g["links"] if l["kind"] == "about"}
+        assert any(a == "entity:102" and b.startswith("project:app") for a, b in about), about  # ~/code/app names app
+        for name in (names[8], names[11]):
+            for typed in (name, cap(name), cap(paths[name])):
+                for public in (True, False):
+                    missed = []
+                    g = build(d, public=public, hide=[typed], unmatched=missed)
+                    assert shown(g)[name] is None and not missed, (typed, public)
     print("galaxy_graph: ok")

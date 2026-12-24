@@ -46,7 +46,8 @@ Upload `galaxy-site/` to any static host. It must be served over HTTP(S) — the
 
 **What a public export contains:** tool, skill, project, channel and memory-entity *names*
 (entity names capped at 48 characters), and all counts. It leaves out memory fact text and
-full project paths. `--private` puts both back; only use it for a page behind your own auth.
+full project paths, and cuts a path inside a memory name to its last folder or file name.
+`--private` puts all of that back; only use it for a page behind your own auth.
 Read `graph.json` before publishing it — entity names come from your agent's memory and can
 name people or clients. `--min-facts 2` keeps only entities with at least two facts, which
 also drops most of the noise; `--hide "name,other"` leaves out stars by name, of any kind
@@ -54,8 +55,9 @@ also drops most of the noise; `--hide "name,other"` leaves out stars by name, of
 
 `--hide` ignores case and surrounding spaces, and takes a long memory name either in full or as
 the shortened label on the page. It matches whole names only, and splits on commas, so a name
-containing a comma cannot be hidden this way. A name that matches no star it can leave out is
-reported on stderr; check those before publishing.
+containing a comma cannot be hidden this way. The agent's own name (set with `--name`) and the
+five group hubs cannot be hidden. A name that matches nothing is reported on stderr, unless
+`--min-facts` had already dropped it; check those before publishing.
 
 ## What you are looking at
 
