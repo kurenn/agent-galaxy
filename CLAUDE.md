@@ -72,8 +72,9 @@ this repository does not ship one yet, so the tab does not appear there (issue #
 - Pushing to `main` does not reach catalog users. The Hermes catalog installs the exact commit
   pinned in `plugin-catalog/agent-galaxy.yaml` in `NousResearch/hermes-agent`, and moving that pin
   is a pull request there, with `version` and the `image` URL updated to match. A privacy or
-  security fix is not shipped until that pull request merges. Existing catalog installs then pick
-  it up on Hermes's plugin auto-update (on by default, checked daily) or with
+  security fix is not shipped until that pull request merges. Most existing catalog installs
+  then get it from Hermes's plugin auto-update (on by default, checked daily). Installs that are
+  pinned, or where auto-update is off or held for review, need
   `hermes plugins update agent-galaxy`.
 
 ## Context pointers
