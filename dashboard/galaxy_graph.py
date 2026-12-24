@@ -18,23 +18,80 @@ MAX_PER_PROJECT = 6
 _NOT_PROJECT = re.compile(r"^(/|/root|/home/[^/]+|/Users/[^/]+|/opt/hermes(/.*)?|.*/\.hermes(/.*)?)?$")
 
 
+_DRIVE = re.compile(r"^[A-Za-z]:")
+
+
 def is_project(cwd):
-    return bool(cwd) and not _NOT_PROJECT.match(cwd.rstrip("/") or "/")
+    if not cwd:
+        return False
+    if _DRIVE.match(cwd):  # Windows: the same rules without the drive; its names ignore case
+        cwd = cwd[2:].replace("\\", "/")
+        if re.match(r"/users/[^/]+/*$", cwd, re.I):
+            return False
+    return not _NOT_PROJECT.match(cwd.rstrip("/") or "/")
+
+
+def folder_name(cwd):  # either separator on every platform: a whole Windows path must never be a label
+    return re.split(r"[\\/]", cwd.rstrip("\\/"))[-1]
+
+
+# A path written in a memory name: /x, //host/x, ~/x, C:\x, \\host\x or file://[host]/x. Other URLs match
+# first, to be kept; `//` straight after a colon is left to them.
+_PATH = re.compile(r"""(?<![\w/\\.~)\]}>+#%&*-])(?:(?P<url>(?!file:)[A-Za-z][\w+.-]+://\S*)|(?:file://[^/\s]*)?"""
+                   r"""(?:(?:(?<!:)/)?/(?=[^\s/"')\]},;:|])|~(?:[A-Za-z_][\w.-]*)?[\\/]|[A-Za-z]:[\\/]|\\\\(?=\w))\S*)""")
+
+
+def cut_paths(label):  # public exports: each path keeps only its last folder or file name
+    def last(m):
+        path = m[0].rstrip("\"'`)]}>,;:.!?*…")  # punctuation after a path is not part of it
+        return m[0] if m["url"] else folder_name(path) + m[0][len(path):]
+
+    start = _PATH.match(label.strip())
+    if start and not start["url"]:  # a name that begins as a path may hold spaces: all of it is the path
+        return folder_name(label.strip())
+    return _PATH.sub(last, label)
+
+
+def _short(name):  # the cap on memory labels
+    return name if len(name) <= 48 else name[:47] + "…"
 
 
 def _ro(home, name):
     path = Path(home) / name
     if not path.exists():
         return None
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    db.text_factory = lambda b: b.decode("utf-8", "replace")  # e.g. a lone surrogate taken out of JSON
+    return db
 
 
-def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=()):
+# `views`: one row per skill_view call, skill NULL unless it is readable text. History holds truncated
+# JSON, and SQLite may run AND terms in any order, so every parse is guarded by CASE. `limit -1` keeps
+# `calls` from being inlined into `views`, which would extract each call's arguments three times.
+_SKILL_VIEWS = (
+    "with calls as (select m.session_id, m.timestamp, case when j.type = 'object' then "
+    "case when json_extract(j.value, '$.function.name') = 'skill_view' "
+    "then json_extract(j.value, '$.function.arguments') end end args "
+    "from messages m, json_each(case when json_valid(m.tool_calls) then m.tool_calls else '[]' end) j "
+    "where m.role='assistant' and m.tool_calls like '%skill_view%' limit -1), "
+    "views as (select session_id, timestamp, case when json_valid(args) then "
+    "case when json_type(args, '$.name') = 'text' then json_extract(args, '$.name') end end skill from calls) ")
+
+
+def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), unmatched=None):
     """The graph for the Hermes home at *home*. *public* drops memory fact text and full
     project paths, for pages published outside the authenticated dashboard. *memory=False*
     leaves memory out entirely: entity names can name people and clients. *min_facts* skips
-    memory entities with fewer facts (mostly noise). *hide* drops stars by name, any kind."""
+    memory entities with fewer facts (mostly noise). *hide* drops stars by name, any kind; the
+    names that matched nothing are appended to the list *unmatched*, never to the graph."""
     nodes, links = [], []
+    hidden = {h.strip().casefold(): h.strip() for h in hide if h.strip()}
+    matched = set()
+
+    def hides(*names):
+        found = hidden.keys() & {n.strip().casefold() for n in names}
+        matched.update(found)
+        return bool(found)
 
     def node(id_, label, group, count=0, born=None, **detail):  # born: first seen, unix seconds (None: always)
         nodes.append({"id": id_, "label": label, "group": group, "count": count, "born": born, "detail": detail})
@@ -68,25 +125,22 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=()):
                 link(f"tool:{prev}", f"tool:{cur}", "flow", c)
 
             skills = state.execute(
-                "select json_extract(json_extract(j.value, '$.function.arguments'), '$.name'), count(*), min(m.timestamp) "
-                "from messages m, json_each(m.tool_calls) j "
-                "where m.role='assistant' and m.tool_calls like '%skill_view%' "
-                "and json_extract(j.value, '$.function.name') = 'skill_view' "
+                _SKILL_VIEWS + "select skill, count(*), min(timestamp) from views where skill != '' "
                 "group by 1 order by 2 desc limit ?", (MAX_SKILLS,)).fetchall()
             node("hub:skills", "Skills", "hub", sum(c for _, c, _ in skills))
             for skill, c, born in skills:
-                if skill:
-                    node(f"skill:{skill}", skill, "skill", c, born)
-                    link("hub:skills", f"skill:{skill}", "member")
+                node(f"skill:{skill}", skill, "skill", c, born)
+                link("hub:skills", f"skill:{skill}", "member")
 
             projects = [row for row in state.execute(
                 "select cwd, count(*), coalesce(sum(tool_call_count), 0), min(started_at) from sessions "
                 "group by 1 order by 2 desc") if is_project(row[0])]
             node("hub:projects", "Projects", "hub", sum(row[1] for row in projects))
             for cwd, c, tc, born in projects:
-                node(f"project:{cwd}", os.path.basename(cwd), "project", c, born, tool_calls=tc, **({} if public else {"path": cwd}))
+                folder = folder_name(cwd)
+                node(f"project:{cwd}", folder, "project", c, born, tool_calls=tc, **({} if public else {"path": cwd}))
                 link("hub:projects", f"project:{cwd}", "member")
-                project_by_name[os.path.basename(cwd).lower()] = f"project:{cwd}"
+                project_by_name[folder.lower()] = f"project:{cwd}"
 
             # Cross links, only where the sessions show a real relationship.
             def top_per_project(rows, prefix, kind):
@@ -101,11 +155,8 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=()):
                 "where m.role='tool' and m.tool_name is not null and s.cwd != '' "
                 "group by 1, 2 order by 3 desc"), "tool", "uses-tool")
             top_per_project(state.execute(
-                "select s.cwd, json_extract(json_extract(j.value, '$.function.arguments'), '$.name'), count(*) "
-                "from messages m join sessions s on s.id = m.session_id, json_each(m.tool_calls) j "
-                "where m.role='assistant' and m.tool_calls like '%skill_view%' and s.cwd != '' "
-                "and json_extract(j.value, '$.function.name') = 'skill_view' "
-                "group by 1, 2 order by 3 desc"), "skill", "uses-skill")
+                _SKILL_VIEWS + "select s.cwd, v.skill, count(*) from views v join sessions s on s.id = v.session_id "
+                "where v.skill != '' and s.cwd != '' group by 1, 2 order by 3 desc"), "skill", "uses-skill")
 
             channels = state.execute(
                 "select source, count(*), min(started_at) from sessions group by 1 order by 2 desc").fetchall()
@@ -131,9 +182,12 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=()):
             for eid, label, etype, born in mem.execute(
                     "select entity_id, name, entity_type, cast(strftime('%s', created_at) as real) from entities"):
                 facts = facts_by_entity.get(eid, [])
-                if len(facts) < min_facts:
+                private_label, public_label = _short(label), _short(cut_paths(label))  # cut first, then cap
+                # The full name, or either label as copied from a page. Checked before min_facts so
+                # that a name it already dropped is not reported as unmatched.
+                if hides(label, private_label, public_label) or len(facts) < min_facts:
                     continue
-                node(f"entity:{eid}", label if len(label) <= 48 else label[:47] + "…", "memory", len(facts), born, type=etype, **({} if public else {"facts": facts[:5]}))
+                node(f"entity:{eid}", public_label if public else private_label, "memory", len(facts), born, type=etype, **({} if public else {"facts": facts[:5]}))
                 link("hub:memory", f"entity:{eid}", "member")
                 for word in set(re.findall(r"[\w-]+", label.lower())) & project_by_name.keys():
                     link(f"entity:{eid}", project_by_name[word], "about", len(facts))  # names a project
@@ -144,8 +198,9 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=()):
                 link(f"entity:{a}", f"entity:{b}", "shared-fact", c)
         mem.close()
 
-    hidden = {h.strip().lower() for h in hide if h.strip()}
-    nodes = [n for n in nodes if n["group"] == "hub" or n["label"].lower() not in hidden]
+    nodes = [n for n in nodes if n["group"] == "hub" or not hides(n["label"])]
+    if unmatched is not None:
+        unmatched.extend(typed for key, typed in hidden.items() if key not in matched)
     node("agent", name, "agent", stats.get("sessions", 0), **stats)
     for n in nodes:
         if n["group"] == "hub":
@@ -166,11 +221,14 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=()):
 
 
 if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
-    for cwd in ("/workspace/app", "/home/me/code/app", "/Users/me/dev/app", "/srv/app"):
+    for cwd in ("/workspace/app", "/home/me/code/app", "/Users/me/dev/app", "/srv/app", "C:\\Users\\me\\app",
+                "D:\\work\\app\\"):
         assert is_project(cwd), cwd
     for cwd in ("", None, "/", "/root", "/home/me", "/home/me/", "/Users/me", "/opt/hermes", "/opt/hermes/x",
-                "/home/me/.hermes", "/home/me/.hermes/profiles/a"):
+                "/home/me/.hermes", "/home/me/.hermes/profiles/a", "C:", "C:\\", "C:\\Users\\me", "c:/users/me/",
+                "C:\\Users\\me\\.hermes\\x"):
         assert not is_project(cwd), cwd
+    import json
     import tempfile
     with tempfile.TemporaryDirectory() as d:  # a tiny memory store: one rich entity, one noisy, one hidden
         db = sqlite3.connect(Path(d) / "memory_store.db")
@@ -196,7 +254,132 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
             "insert into messages values (1,'s','tool','read',null,5),(2,'s','tool','write',null,9);")
         sdb.commit(); sdb.close()
         g = build(d, public=True)
-        assert not any("/" in str(v) for n in g["nodes"] for v in (n["id"], *n["detail"].values())), "path leaked"
+        assert not any("/" in str(v) for n in g["nodes"] for v in (n["id"], n["label"], *n["detail"].values())), "path leaked"
         assert not any("/" in l["source"] + l["target"] for l in g["links"]), "path leaked in a link"
         assert {n["id"]: n["born"] for n in g["nodes"]}["tool:write"] == 9
+
+        long = "Margaret Placeholder-Example of Synthetic Consulting Partners"  # over 48 chars
+        short = long[:47] + "…"
+        db = sqlite3.connect(Path(d) / "memory_store.db")
+        db.execute("insert into entities values (4,?,'x',null)", (long,))
+        db.execute("insert into entities values (5,'web team','x',null)")
+        db.executescript("insert into fact_entities values (1,4),(1,5);")
+        db.commit(); db.close()
+        assert short in label(build(d)) and long not in json.dumps(build(d))
+        for typed in (long, f"  {long.upper()} ", short):
+            missed = []
+            g = build(d, hide=[typed], unmatched=missed)
+            assert short not in label(g) and not missed, typed
+            assert long.casefold() not in json.dumps(g).casefold()
+        missed = []
+        g = build(d, min_facts=2, hide=[long, " Nobody Here ", "tool:read", ""], unmatched=missed)
+        assert missed == ["Nobody Here", "tool:read"], missed  # entity 4 exists, under min_facts
+        assert "nobody here" not in json.dumps(g).casefold() and long not in json.dumps(g)
+
+        def call(args, tool="skill_view"):
+            return {"function": {"name": tool, "arguments": args}}
+
+        good = call('{"name": "good"}')
+        bad_rows = [
+            json.dumps([call(""), good]),  # empty arguments
+            json.dumps([call('{"name": "cut'), good]),  # truncated arguments
+            json.dumps([call('{"name": 7}'), call('{"name": ""}'), call("[1]"), good]),  # no usable name
+            json.dumps(["skill_view", None, good]),  # entries that are not calls
+            '[{"function": {"name": "skill_view"',  # truncated tool_calls
+            "skill_view",  # not JSON at all
+            json.dumps([good]),
+        ]
+        sdb = sqlite3.connect(Path(d) / "state.db")
+        sdb.executemany("insert into messages values (?,'s','assistant',null,?,20)", enumerate(bad_rows, 10))
+        sdb.commit(); sdb.close()
+        g = build(d)
+        assert {n["label"]: n["count"] for n in g["nodes"] if n["group"] == "skill"} == {"good": 5}
+        assert {n["id"]: n["count"] for n in g["nodes"]}["hub:skills"] == 5
+        assert [l["count"] for l in g["links"] if l["kind"] == "uses-skill"] == [5]
+
+        sdb = sqlite3.connect(Path(d) / "state.db")  # trailing slashes, one beside the same folder without
+        sdb.executescript("insert into sessions values ('t','cli','/home/me/code/app/',2,0),('u','cli','/srv/web/',3,0);")
+        sdb.commit(); sdb.close()
+        g = build(d)
+        assert {n["id"]: n["label"] for n in g["nodes"] if n["group"] == "project"} == {
+            "project:/home/me/code/app": "app", "project:/home/me/code/app/": "app", "project:/srv/web/": "web"}
+        assert any(l["kind"] == "about" and l["target"] == "project:/srv/web/" for l in g["links"])
+        g = build(d, public=True, hide=["app"])
+        assert [n["id"] for n in g["nodes"] if n["group"] == "project"] == ["project:web"]
+        assert not any("/" in l["source"] + l["target"] for l in g["links"]), "path leaked in a link"
+
+        sdb = sqlite3.connect(Path(d) / "state.db")  # Windows folders, and the bare home above them
+        sdb.executemany("insert into sessions values (?,'cli',?,4,0)", [
+            ("w", "C:\\Users\\jdoe\\code\\winapp"), ("x", "C:\\Users\\jdoe\\code\\winapp\\"), ("y", "C:\\Users\\jdoe")])
+        sdb.executescript("insert into messages values (30,'w','tool','read',null,30),(31,'y','tool','read',null,31);")
+        sdb.commit(); sdb.close()
+        db = sqlite3.connect(Path(d) / "memory_store.db")
+        db.executescript("insert into entities values (6,'winapp team','x',null); insert into fact_entities values (1,6);")
+        db.commit(); db.close()
+        g = build(d, public=True)
+        text = json.dumps(g, ensure_ascii=False)
+        assert "\\" not in text and "jdoe" not in text, "Windows path leaked"
+        assert [n["label"] for n in g["nodes"] if n["group"] == "project"].count("winapp") == 2
+        assert any(l["kind"] == "about" and l["target"].startswith("project:winapp") for l in g["links"])
+        assert "winapp" not in {n["label"] for n in build(d, hide=["winapp"])["nodes"]}
+
+        sdb = sqlite3.connect(Path(d) / "state.db")  # text that is not UTF-8, as a lone surrogate comes out of JSON
+        sdb.execute("insert into messages values (40,'s','assistant',null,?,40)",
+                    (json.dumps([call('{"name": "odd\\ud800"}'), good]),))
+        sdb.executescript("insert into messages values (41,'s','tool',cast(x'74eda080' as text),null,41);"
+                          "insert into sessions values ('z',cast(x'63eda080' as text),cast(x'2f7372762feda080' as text),5,0);")
+        sdb.commit(); sdb.close()
+        db = sqlite3.connect(Path(d) / "memory_store.db")
+        db.executescript("insert into facts values (9,cast(x'eda080' as text),1);"
+                         "insert into entities values (7,cast(x'65eda080' as text),'x',null);"
+                         "insert into fact_entities values (9,7);")
+        db.commit(); db.close()
+        for public in (True, False):
+            g = build(d, public=public)
+            json.dumps(g, ensure_ascii=False).encode("utf-8")
+            skills = {n["label"]: n["count"] for n in g["nodes"] if n["group"] == "skill"}
+            assert skills["good"] == 6 and len(skills) == 2, skills
+
+        paths = {  # memory name: its public label
+            "/home/alice/secret/project": "project", "/home/alice/secret/project/": "project", "~/code/app": "app",
+            "~alice/code/app": "app", r"C:\Users\alice\app": "app", "C:/Users/alice/app/": "app",
+            r"\\nas\alice\share": "share", "/home/alice/My Documents/plan": "plan",
+            "notes in /home/alice/secret/project today": "notes in project today",
+            r"see (C:\Users\alice\app" "\\" r"), then ~/code/tool.": "see (app), then tool.",
+            "cwd=/home/alice/app, file:///home/alice/todo.txt": "cwd=app, todo.txt",
+            "x" * 30 + " /home/alice/secret/deeper/project": "x" * 30 + " project",  # the cap would cut the path
+            "file://localhost/home/alice/private/notes.txt": "notes.txt", "//server/private/notes.txt": "notes.txt",
+            "see file://localhost/home/alice/private/notes.txt now": "see notes.txt now",
+            "copy (//server/private/notes.txt) here": "copy (notes.txt) here",
+        }
+        slashed = ["and/or", "kurenn/agent-galaxy", "https://example.com/a/b", "24/7", "C++/CLI", "TCP / IP",
+                   "https://example.com/g/-/issues?next=/a", "// note", "**https://example.com/a/b**"]
+        names = [*paths, *slashed]
+        db = sqlite3.connect(Path(d) / "memory_store.db")
+        db.executemany("insert into entities values (?,?,'x',null)", enumerate(names, 100))
+        db.executemany("insert into fact_entities values (1,?)", [(i,) for i in range(100, 100 + len(names))])
+        db.commit(); db.close()
+
+        def shown(g):
+            found = {n["id"]: n["label"] for n in g["nodes"]}
+            return {name: found.get(f"entity:{i}") for i, name in enumerate(names, 100)}
+
+        def cap(name):
+            return name if len(name) <= 48 else name[:47] + "…"
+
+        g = build(d, public=True)
+        assert shown(g) == {**paths, **{n: n for n in slashed}}, shown(g)
+        for n in g["nodes"]:
+            for v in (n["id"], n["label"], *n["detail"].values()):
+                assert n["label"] in slashed or not re.search(r"[\\/]", str(v)), f"path leaked: {v}"
+        assert "alice" not in json.dumps(g), "path leaked"
+        assert shown(build(d)) == {n: cap(n) for n in names}  # private labels are untouched
+        about = {(l["source"], l["target"]) for l in g["links"] if l["kind"] == "about"}
+        assert any(a == "entity:102" and b.startswith("project:app") for a, b in about), about  # ~/code/app names app
+        for name in (names[8], names[11]):
+            for typed in (name, cap(name), cap(paths[name])):
+                for public in (True, False):
+                    missed = []
+                    g = build(d, public=public, hide=[typed], unmatched=missed)
+                    assert shown(g)[name] is None and not missed, (typed, public)
     print("galaxy_graph: ok")

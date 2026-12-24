@@ -1,0 +1,24 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Graph builder self-check
+        run: python3 dashboard/galaxy_graph.py
+      - name: JavaScript parses
+        run: node --check dashboard/dist/index.js
+      - name: Versions match
+        run: |
+          python3 - <<'EOF'
+          import json, re, sys
+          plugin = re.search(r"^version:\s*(\S+)", open("plugin.yaml").read(), re.M).group(1)
+          manifest = json.load(open("dashboard/manifest.json"))["version"]
+          sys.exit(None if plugin == manifest else f"plugin.yaml {plugin} != dashboard/manifest.json {manifest}")
+          EOF

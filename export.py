@@ -10,7 +10,8 @@ The export is public by default: memory fact text and full project paths are lef
 out. Tool, skill, project, channel and memory-entity *names* and all counts are
 included. Entity names can name people and clients: --min-facts N keeps only entities
 with at least N facts (which also drops most noise), --hide "a,b" drops stars by name
-(any kind), and --no-memory leaves memory out entirely. --private keeps fact text and paths, for a page behind your own auth.
+(any kind) and warns about names it did not find, and --no-memory leaves memory out entirely.
+--private keeps fact text and paths, for a page behind your own auth.
 Standard library only; reads the Hermes databases read-only and never writes them.
 """
 import argparse
@@ -44,8 +45,12 @@ def main():
 
     if a.private and a.no_memory:
         sys.exit("export.py: --private and --no-memory contradict each other; pick one")
+    unmatched = []
     graph = galaxy_graph.build(home, a.name, public=not a.private, memory=not a.no_memory,
-                               min_facts=a.min_facts, hide=a.hide.split(","))
+                               min_facts=a.min_facts, hide=a.hide.split(","), unmatched=unmatched)
+    if unmatched:
+        print(f"export.py: warning: --hide found no star it can leave out for: {', '.join(map(repr, unmatched))}",
+              file=sys.stderr)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
