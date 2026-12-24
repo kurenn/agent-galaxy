@@ -36,8 +36,9 @@ independent signals. Keep entries short, because they are found by plain-text se
 - **Evidence:** commit dc30ff3; header comment of `dashboard/dist/index.js`; README "Before you
   install"
 - **Status:** active for the dashboard tab and static site. It cannot carry over to a
-  `desktop/plugin.js`: the Hermes catalog's admission rule 8 refuses script-tag injection and
-  remote imports there.
+  `desktop/plugin.js`: the Hermes catalog's admission rule 8 refuses script-tag injection there,
+  and any `import()` except `@hermes/plugin-sdk` and `react`, so both libraries would have to be
+  bundled into that file.
 
 ## 2026-11-02 — Ship the tab as a classic dashboard plugin
 
@@ -71,7 +72,8 @@ independent signals. Keep entries short, because they are found by plain-text se
 ## 2026-11-10 — Filter memory in public exports instead of dropping it
 
 - **Decision:** A public export keeps memory entity names by default. `--min-facts` and `--hide`
-  trim them, and `--no-memory` removes memory entirely.
+  trim them, and `--no-memory` removes memory entirely. These are filters, not anonymization:
+  `--hide` leaves the agent, the hubs and the totals in place.
 - **Why:** Memory is a big part of an agent's galaxy, but names can identify people or clients,
   and most single-fact entities are extraction noise.
 - **Scope:** `export.py`, `build()` in `dashboard/galaxy_graph.py`
@@ -80,8 +82,8 @@ independent signals. Keep entries short, because they are found by plain-text se
 
 ## 2026-11-10 — Key public projects by folder name, never by path
 
-- **Decision:** With `public=True`, project ids and their links use the folder name. A repeated
-  name gets a `-2` suffix.
+- **Decision:** With `public=True`, project ids and their links use the folder name. `-2` is
+  appended to a repeated name until it is unique, so a third one ends in `-2-2`.
 - **Why:** Ids carried the full folder path, which the export says it leaves out.
 - **Scope:** `build()` in `dashboard/galaxy_graph.py`; the "path leaked" self-checks
 - **Evidence:** commit e8c161f

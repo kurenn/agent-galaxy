@@ -39,8 +39,9 @@ on an exported site; that covers `index.js` but not the dashboard's own page.
 ## Conventions
 
 - `galaxy_graph.py` stays standard library only and opens every database with `mode=ro`.
-- Node ids are `<group>:<key>` (`tool:`, `skill:`, `project:`, `entity:`, `channel:`, `hub:`).
-  Exported sites put them in shared URLs, so changing the scheme breaks existing links.
+- Node ids are a prefix and a key (`tool:`, `skill:`, `project:`, `entity:`, `channel:`, `hub:`),
+  except the core, which is just `agent`. Exported sites put them in shared URLs, so changing the
+  scheme breaks existing links.
 - A new `build()` field that could identify a person, client or path must be left out when
   `public=True`, with a self-check assertion next to the existing "path leaked" ones.
 - CDN scripts are pinned by exact version and Subresource Integrity hash. Change both together,
@@ -52,6 +53,8 @@ on an exported site; that covers `index.js` but not the dashboard's own page.
 
 - **Public export** (`build(public=True)`, `--hide`, `--min-facts`, `--no-memory`): a mistake here
   publishes private names or paths. Test it with a graph that contains the thing being hidden.
+  `--hide` never removes the agent or the hubs, and totals still count what was hidden, so read the
+  whole `graph.json` before publishing.
 - **Labels are untrusted.** They come from transcripts and memory, and 3d-force-graph inserts
   string tooltips as HTML. Pass every label through `esc()` before it reaches one.
 - **The dashboard route returns memory fact text.** It relies on the dashboard's login and must
@@ -69,7 +72,9 @@ this repository does not ship one yet, so the tab does not appear there (issue #
 - Pushing to `main` does not reach catalog users. The Hermes catalog installs the exact commit
   pinned in `plugin-catalog/agent-galaxy.yaml` in `NousResearch/hermes-agent`, and moving that pin
   is a pull request there, with `version` and the `image` URL updated to match. A privacy or
-  security fix is not shipped until that pull request merges.
+  security fix is not shipped until that pull request merges. Existing catalog installs then pick
+  it up on Hermes's plugin auto-update (on by default, checked daily) or with
+  `hermes plugins update agent-galaxy`.
 
 ## Context pointers
 
