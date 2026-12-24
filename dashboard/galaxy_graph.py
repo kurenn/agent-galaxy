@@ -35,9 +35,10 @@ def folder_name(cwd):  # either separator on every platform: a whole Windows pat
     return re.split(r"[\\/]", cwd.rstrip("\\/"))[-1]
 
 
-# A path written in a memory name: /x, ~/x, C:\x, \\host\x or file:///x. Other URLs match first, to be kept.
-_PATH = re.compile(r"""(?<![\w/\\.~)\]}>+#%&*-])(?:(?P<url>(?!file:)[A-Za-z][\w+.-]+://\S*)|(?:file://)?"""
-                   r"""(?:/(?=[^\s/"')\]},;:|])|~(?:[A-Za-z_][\w.-]*)?[\\/]|[A-Za-z]:[\\/]|\\\\(?=\w))\S*)""")
+# A path written in a memory name: /x, //host/x, ~/x, C:\x, \\host\x or file://[host]/x. Other URLs match
+# first, to be kept; `//` straight after a colon is left to them.
+_PATH = re.compile(r"""(?<![\w/\\.~)\]}>+#%&*-])(?:(?P<url>(?!file:)[A-Za-z][\w+.-]+://\S*)|(?:file://[^/\s]*)?"""
+                   r"""(?:(?:(?<!:)/)?/(?=[^\s/"')\]},;:|])|~(?:[A-Za-z_][\w.-]*)?[\\/]|[A-Za-z]:[\\/]|\\\\(?=\w))\S*)""")
 
 
 def cut_paths(label):  # public exports: each path keeps only its last folder or file name
@@ -347,9 +348,12 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
             r"see (C:\Users\alice\app" "\\" r"), then ~/code/tool.": "see (app), then tool.",
             "cwd=/home/alice/app, file:///home/alice/todo.txt": "cwd=app, todo.txt",
             "x" * 30 + " /home/alice/secret/deeper/project": "x" * 30 + " project",  # the cap would cut the path
+            "file://localhost/home/alice/private/notes.txt": "notes.txt", "//server/private/notes.txt": "notes.txt",
+            "see file://localhost/home/alice/private/notes.txt now": "see notes.txt now",
+            "copy (//server/private/notes.txt) here": "copy (notes.txt) here",
         }
         slashed = ["and/or", "kurenn/agent-galaxy", "https://example.com/a/b", "24/7", "C++/CLI", "TCP / IP",
-                   "https://example.com/g/-/issues?next=/a"]
+                   "https://example.com/g/-/issues?next=/a", "// note", "**https://example.com/a/b**"]
         names = [*paths, *slashed]
         db = sqlite3.connect(Path(d) / "memory_store.db")
         db.executemany("insert into entities values (?,?,'x',null)", enumerate(names, 100))

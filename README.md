@@ -47,7 +47,8 @@ Upload `galaxy-site/` to any static host. It must be served over HTTP(S) — the
 **What a public export contains:** tool, skill, project, channel and memory-entity *names*
 (entity names capped at 48 characters), and all counts. It leaves out memory fact text and
 full project paths, and cuts a path inside a memory name to its last folder or file name.
-`--private` puts all of that back; only use it for a page behind your own auth.
+`--private` puts all of that back (memory names stay capped at 48 characters); only use it for a
+page behind your own auth.
 Read `graph.json` before publishing it — entity names come from your agent's memory and can
 name people or clients. `--min-facts 2` keeps only entities with at least two facts, which
 also drops most of the noise; `--hide "name,other"` leaves out stars by name, of any kind
