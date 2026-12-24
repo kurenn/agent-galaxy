@@ -1,0 +1,77 @@
+# Agent Galaxy
+
+A Hermes plugin that draws an agent's tools, skills, memory, projects and channels as an
+interactive 3D galaxy. One graph builder and one front-end file serve two outputs: a tab in the
+Hermes web dashboard, and a static site exported with `export.py`.
+
+## Stack and entry points
+
+- Python, standard library only, except `dashboard/plugin_api.py`, which imports FastAPI and
+  `hermes_cli.config` from the Hermes process that loads it.
+- Plain browser JavaScript, no framework build. React comes from the host page.
+- `dashboard/galaxy_graph.py`: `build()` reads the Hermes databases and returns the graph. Both
+  outputs call it.
+- `dashboard/plugin_api.py`: `GET /api/plugins/agent-galaxy/graph`, cached for two minutes per
+  Hermes home.
+- `dashboard/dist/index.js`: the whole front end. **It is hand-written source, not build output**,
+  despite the `dist/` folder. Edit it directly; there is no build step.
+- `dashboard/dist/three.core.min.js`: vendored three.js r186, unmodified. Never edit it.
+- `export.py` + `standalone/index.html`: the static site. The page supplies the two globals the
+  dashboard normally provides (`__HERMES_PLUGIN_SDK__`, `__HERMES_PLUGINS__`) and the few CSS
+  classes `index.js` uses, so a new class or SDK call in `index.js` needs adding there too.
+- `plugin.yaml` + `__init__.py`: the plugin manifest and an agent-side `register()` that does
+  nothing on purpose.
+
+## Commands
+
+| Task | Command |
+|---|---|
+| Test the graph builder | `python3 dashboard/galaxy_graph.py` (prints `galaxy_graph: ok`) |
+| Check the JavaScript parses | `node --check dashboard/dist/index.js` |
+| Validate the plugin | `hermes plugins validate .` |
+| Export a site | `python3 export.py --hermes-home ~/.hermes --out galaxy-site` |
+| Preview it | `python3 -m http.server -d galaxy-site 8000` |
+
+There is no CI and no JavaScript test. The self-check at the bottom of `galaxy_graph.py` is the
+only automated test, so add cases there for graph changes. Check front-end changes in a browser
+on an exported site; that covers `index.js` but not the dashboard's own page.
+
+## Conventions
+
+- `galaxy_graph.py` stays standard library only and opens every database with `mode=ro`.
+- Node ids are `<group>:<key>` (`tool:`, `skill:`, `project:`, `entity:`, `channel:`, `hub:`).
+  Exported sites put them in shared URLs, so changing the scheme breaks existing links.
+- A new `build()` field that could identify a person, client or path must be left out when
+  `public=True`, with a self-check assertion next to the existing "path leaked" ones.
+- CDN scripts are pinned by exact version and Subresource Integrity hash. Change both together,
+  and keep the vendored three.js on the revision 3d-force-graph bundles.
+- `README.md` documents every export flag, what a public export contains, and what the plugin
+  reads and loads. Update it in the same change; the Hermes catalog requires that disclosure.
+
+## Critical paths
+
+- **Public export** (`build(public=True)`, `--hide`, `--min-facts`, `--no-memory`): a mistake here
+  publishes private names or paths. Test it with a graph that contains the thing being hidden.
+- **Labels are untrusted.** They come from transcripts and memory, and 3d-force-graph inserts
+  string tooltips as HTML. Pass every label through `esc()` before it reaches one.
+- **The dashboard route returns memory fact text.** It relies on the dashboard's login and must
+  never be exposed without it.
+
+## Which Hermes surface shows the tab
+
+The tab is a classic dashboard plugin (`dashboard/manifest.json`), shown by `hermes dashboard`,
+which Hermes has deprecated. The Hermes Webapp and Desktop load `desktop/plugin.js` instead, and
+this repository does not ship one yet, so the tab does not appear there (issue #1).
+
+## Releasing
+
+- The version is written in both `plugin.yaml` and `dashboard/manifest.json`. Bump both.
+- Pushing to `main` does not reach catalog users. The Hermes catalog installs the exact commit
+  pinned in `plugin-catalog/agent-galaxy.yaml` in `NousResearch/hermes-agent`, and moving that pin
+  is a pull request there, with `version` and the `image` URL updated to match. A privacy or
+  security fix is not shipped until that pull request merges.
+
+## Context pointers
+
+- Decisions: `docs/decisions.md`
+- Learnings: `docs/dev-loop-learnings/` (format and retrieval in its `README.md`)
