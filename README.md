@@ -5,14 +5,28 @@ tools, skills, memory, projects and channels as glowing stars around the agent's
 particles flowing along what the agent actually does — which tool follows which, the tools and
 skills each project uses, the channels sessions arrive from.
 
-It runs two ways: as a **Galaxy** tab in the Hermes web dashboard, or as a **static site** you
-export and host anywhere.
+It runs three ways: as a **Galaxy** page in the Hermes Webapp and Desktop, as a **Galaxy** tab
+in the classic web dashboard, or as a **static site** you export and host anywhere.
 
 ![Agent Galaxy](docs/banner.png)
 
 Live example: <https://agent.kurenn.dev>
 
+## Webapp and Desktop tab
+
+Install the plugin with one of the commands under [Dashboard tab](#dashboard-tab) and restart the
+gateway, so the data route loads. The tab itself starts off: turn **Agent Galaxy** on in
+**Capabilities → Plugins** (**Hermes Market → Plugins** in the redesigned interface). Then open
+**Galaxy** in the sidebar, or **Open Agent Galaxy** from ⌘K / Ctrl+K.
+
+It draws the agent you are using and starts over when you switch. If it says the galaxy could not
+be loaded, enable the plugin for that agent, restart the gateway and press **Retry**. The app
+copies the tab from `plugins/` on its own machine; against a remote gateway, also install the
+Desktop half there ([Hermes docs](https://hermes-agent.nousresearch.com/docs/developer-guide/desktop-plugin-sdk#one-package-both-sdks)).
+
 ## Dashboard tab
+
+The classic web dashboard (`hermes dashboard`) still shows its own tab.
 
 ```bash
 hermes plugins install agent-galaxy --enable          # from the Hermes plugin catalog
@@ -91,12 +105,27 @@ by folder name in a public export (`#project:my-app`), never by path.
   `agent-galaxy`, whatever the repository is called. The agent-side `register()` does nothing.
 - `dashboard/galaxy_graph.py` builds the graph. Standard library only; opens every database
   read-only (`mode=ro`) and never writes.
-- `dashboard/plugin_api.py` serves it to the dashboard, cached for two minutes.
+- `dashboard/plugin_api.py` serves it to the dashboard, Webapp and Desktop, cached for two
+  minutes.
 - `dashboard/dist/index.js` draws it with [3d-force-graph](https://github.com/vasturiano/3d-force-graph)
   1.80.1, loaded from jsDelivr pinned by Subresource Integrity, plus three.js r186's core
   (`dist/three.core.min.js`, vendored, MIT) for the glow, stardust and starfield.
 - `export.py` + `standalone/index.html` wrap the same `index.js` in a page that supplies the
   two globals the dashboard normally provides.
+- `desktop/plugin.js` is the Webapp and Desktop tab. It is generated from the same `index.js`
+  plus `desktop-src/`, with 3d-force-graph and three.js bundled, and committed unminified so it
+  can be read. `desktop-src/build.mjs` replaces the part of `index.js` that reads page globals and
+  loads from the CDN, drops a line in three-render-objects that puts the scene on `window`, and
+  swaps the unused `ngraph` layout engine, which builds code from strings, for a stub.
+
+To rebuild it after changing `index.js`, `desktop-src/` or a pinned version (CI fails when the
+committed file is not what the sources build):
+
+```bash
+cd desktop-src
+npm ci --ignore-scripts
+npm run build
+```
 
 Large histories make the first graph build after a restart slow (seconds) while SQLite reads
 `state.db` from disk; it is cached afterwards.
@@ -107,8 +136,9 @@ Large histories make the first graph build after a restart slow (seconds) while 
   memory store `memory_store.db` in your Hermes home, read-only; the plugin never writes.
 - **Network:** the dashboard tab and the static page load 3d-force-graph 1.80.1 from
   `cdn.jsdelivr.net`, pinned by Subresource Integrity, so the browser refuses any other bytes.
-  The static page also loads React 18.3.1 from jsDelivr the same way. The Python side makes no
-  network calls.
+  The static page also loads React 18.3.1 from jsDelivr the same way. The Webapp and Desktop tab
+  bundles its libraries and makes no CDN request; it only calls the plugin's own route on your
+  gateway. The Python side makes no network calls.
 - **No** agent tools, hooks or middleware, shell commands, background processes, stored
   credentials or telemetry.
 
@@ -116,3 +146,13 @@ Large histories make the first graph build after a restart slow (seconds) while 
 
 MIT — see [LICENSE](LICENSE). `dashboard/dist/three.core.min.js` is three.js (MIT, © three.js
 authors), redistributed unmodified with its license header.
+
+`desktop/plugin.js` also redistributes these packages (versions locked in
+`desktop-src/package-lock.json`). The full text of each license is at the end of that file:
+
+- **MIT:** 3d-force-graph, three-forcegraph, three-render-objects, three, float-tooltip, kapsule,
+  accessor-fn, index-array-by, data-bind-mapper, d3-force-3d, d3-binarytree, d3-octree,
+  @tweenjs/tween.js, tinycolor2, polished, preact, lodash-es, @babel/runtime
+- **ISC:** d3-array, d3-color, d3-dispatch, d3-interpolate, d3-quadtree, d3-scale,
+  d3-scale-chromatic, d3-selection, d3-timer
+- **MPL-2.0 or Apache-2.0** (used here under Apache-2.0): DOMPurify

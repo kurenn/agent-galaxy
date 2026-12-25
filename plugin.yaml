@@ -1,6 +1,6 @@
 name: agent-galaxy
 version: 0.1.3
-description: Interactive 3D galaxy of this agent in the web dashboard (dashboard-only, no agent hooks)
+description: Interactive 3D galaxy of this agent in the Hermes Webapp, Desktop and web dashboard (no agent hooks)
 author: kurenn
 license: MIT
 homepage: https://github.com/kurenn/agent-galaxy
