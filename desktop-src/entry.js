@@ -18,19 +18,34 @@ function notice(title, description, action) {
   )
 }
 
-function Tab({ rest }) {
+// Names the agent ctx.rest reads for, or null with no known owner. A draft's owner names no
+// connection, and ctx.rest uses the window's then.
+const scopeOf = (owner, connectionId) => (owner ? `${owner.connectionId || connectionId || ''}/${owner.profile}` : null)
+
+function Tab({ rest, scope }) {
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState(null) // { graph } or { failed: true }
 
   useEffect(() => {
     let live = true
+    let timer
     const failed = () => live && setResult({ failed: true })
+    // ctx.rest reads the owner as it is called. It can differ from this render's with no remount to
+    // follow (A -> B -> A within one commit), so ask only while it matches, else look again.
+    const load = () => {
+      if (scopeOf(host.state.focusedSessionOwner.get(), host.state.connectionId.get()) !== scope) {
+        timer = setTimeout(load)
+        return
+      }
+      rest('/graph', { timeoutMs: TIMEOUT_MS }).then(graph => {
+        if (live) Array.isArray(graph?.nodes) ? setResult({ graph }) : failed()
+      }, failed)
+    }
     setResult(null)
-    rest('/graph', { timeoutMs: TIMEOUT_MS }).then(graph => {
-      if (live) Array.isArray(graph?.nodes) ? setResult({ graph }) : failed()
-    }, failed)
+    load()
     return () => {
       live = false
+      clearTimeout(timer)
     }
   }, [attempt])
 
@@ -45,17 +60,15 @@ function Tab({ rest }) {
 }
 
 function Page({ rest }) {
-  // ctx.rest goes to the focused chat's owner. Start over when that changes, so one agent's map is
+  // ctx.rest goes to the focused chat's owner. A new owner gets a new Tab, so one agent's map is
   // never shown as another's. With no known owner it would read the window's own agent: ask nothing.
-  const owner = useValue(host.state.focusedSessionOwner)
-  // What ctx.rest uses when the owner names no connection (a draft).
-  const connectionId = useValue(host.state.connectionId)
+  const scope = scopeOf(useValue(host.state.focusedSessionOwner), useValue(host.state.connectionId))
 
   return h(
     'div',
     { className: 'h-full' },
-    owner
-      ? h(Tab, { key: `${owner.connectionId || connectionId || ''}/${owner.profile}`, rest })
+    scope
+      ? h(Tab, { key: scope, rest, scope })
       : notice('Hermes cannot tell which agent this chat belongs to', 'Open another chat or start a new one.')
   )
 }

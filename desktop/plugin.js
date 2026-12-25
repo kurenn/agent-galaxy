@@ -91383,18 +91383,28 @@ function notice(title, description, action) {
     h2(ErrorState, { title, description }, action)
   );
 }
-function Tab({ rest }) {
+var scopeOf = (owner, connectionId) => owner ? `${owner.connectionId || connectionId || ""}/${owner.profile}` : null;
+function Tab({ rest, scope }) {
   const [attempt, setAttempt] = useState2(0);
   const [result, setResult] = useState2(null);
   useEffect2(() => {
     let live = true;
+    let timer2;
     const failed = () => live && setResult({ failed: true });
+    const load = () => {
+      if (scopeOf(host.state.focusedSessionOwner.get(), host.state.connectionId.get()) !== scope) {
+        timer2 = setTimeout(load);
+        return;
+      }
+      rest("/graph", { timeoutMs: TIMEOUT_MS }).then((graph) => {
+        if (live) Array.isArray(graph?.nodes) ? setResult({ graph }) : failed();
+      }, failed);
+    };
     setResult(null);
-    rest("/graph", { timeoutMs: TIMEOUT_MS }).then((graph) => {
-      if (live) Array.isArray(graph?.nodes) ? setResult({ graph }) : failed();
-    }, failed);
+    load();
     return () => {
       live = false;
+      clearTimeout(timer2);
     };
   }, [attempt]);
   if (!result) return h2("p", { className: "p-3 text-xs text-muted-foreground" }, "Mapping the galaxy…");
@@ -91406,12 +91416,11 @@ function Tab({ rest }) {
   );
 }
 function Page({ rest }) {
-  const owner = useValue(host.state.focusedSessionOwner);
-  const connectionId = useValue(host.state.connectionId);
+  const scope = scopeOf(useValue(host.state.focusedSessionOwner), useValue(host.state.connectionId));
   return h2(
     "div",
     { className: "h-full" },
-    owner ? h2(Tab, { key: `${owner.connectionId || connectionId || ""}/${owner.profile}`, rest }) : notice("Hermes cannot tell which agent this chat belongs to", "Open another chat or start a new one.")
+    scope ? h2(Tab, { key: scope, rest, scope }) : notice("Hermes cannot tell which agent this chat belongs to", "Open another chat or start a new one.")
   );
 }
 var entry_default = {
