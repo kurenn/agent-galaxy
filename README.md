@@ -20,9 +20,12 @@ gateway, so the data route loads. The tab itself starts off: turn **Agent Galaxy
 **Galaxy** in the sidebar, or **Open Agent Galaxy** from ⌘K / Ctrl+K.
 
 It draws the agent you are using and starts over when you switch. If it says the galaxy could not
-be loaded, enable the plugin for that agent, restart the gateway and press **Retry**. The app
-copies the tab from `plugins/` on its own machine; against a remote gateway, also install the
-Desktop half there ([Hermes docs](https://hermes-agent.nousresearch.com/docs/developer-guide/desktop-plugin-sdk#one-package-both-sdks)).
+be loaded, enable the plugin for that agent, restart the gateway and press **Retry**.
+
+The tab is loaded from the machine that runs the app, and its data comes from the gateway's
+machine: with Desktop on a remote gateway, install the plugin on the gateway's machine and also
+install its Desktop half from the app ([Hermes docs](https://hermes-agent.nousresearch.com/docs/developer-guide/desktop-plugin-sdk#one-package-both-sdks)).
+In the Webapp the gateway serves the tab too, so installing it there covers both.
 
 ## Dashboard tab
 

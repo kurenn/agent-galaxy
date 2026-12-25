@@ -91254,6 +91254,7 @@ function loadLib() {
           fg.current._destructor();
           renderer.forceContextLoss();
           document.removeEventListener("keydown", controls._interceptControlDown, { capture: true });
+          document.removeEventListener("keyup", controls._interceptControlUp, { capture: true });
           fg.current = null;
         }
         space.current = null;
@@ -91375,6 +91376,13 @@ function loadLib() {
 // entry.js
 var PATH = "/agent-galaxy";
 var TIMEOUT_MS = 12e4;
+function notice(title, description, action) {
+  return h2(
+    "div",
+    { className: "flex h-full items-center justify-center p-6" },
+    h2(ErrorState, { title, description }, action)
+  );
+}
 function Tab({ rest }) {
   const [attempt, setAttempt] = useState2(0);
   const [result, setResult] = useState2(null);
@@ -91391,23 +91399,20 @@ function Tab({ rest }) {
   }, [attempt]);
   if (!result) return h2("p", { className: "p-3 text-xs text-muted-foreground" }, "Mapping the galaxy…");
   if (!result.failed) return h2(Galaxy, { graph: result.graph });
-  return h2(
-    "div",
-    { className: "flex h-full items-center justify-center p-6" },
-    h2(
-      ErrorState,
-      {
-        title: "The galaxy could not be loaded",
-        description: "Enable the Agent Galaxy plugin for this agent, then restart the gateway. If it is already enabled, try again: the first map of a long history can take a while."
-      },
-      h2(Button, { type: "button", variant: "outline", onClick: () => setAttempt((n2) => n2 + 1) }, "Retry")
-    )
+  return notice(
+    "The galaxy could not be loaded",
+    "Enable the Agent Galaxy plugin for this agent, then restart the gateway. If it is already enabled, try again: the first map of a long history can take a while.",
+    h2(Button, { type: "button", variant: "outline", onClick: () => setAttempt((n2) => n2 + 1) }, "Retry")
   );
 }
 function Page({ rest }) {
-  const profile = useValue(host.state.profile);
   const owner = useValue(host.state.focusedSessionOwner);
-  return h2("div", { className: "h-full" }, h2(Tab, { key: `${owner?.connectionId ?? ""}/${profile}`, rest }));
+  const connectionId = useValue(host.state.connectionId);
+  return h2(
+    "div",
+    { className: "h-full" },
+    owner ? h2(Tab, { key: `${owner.connectionId || connectionId || ""}/${owner.profile}`, rest }) : notice("Hermes cannot tell which agent this chat belongs to", "Open another chat or start a new one.")
+  );
 }
 var entry_default = {
   id: "agent-galaxy",

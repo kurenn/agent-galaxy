@@ -9,6 +9,15 @@ const PATH = '/agent-galaxy'
 // The first build after a restart reads the whole history: allow far more than the app's 30 s default.
 const TIMEOUT_MS = 120000
 
+// The full-page message, for a failed load and for a chat with no known agent.
+function notice(title, description, action) {
+  return h(
+    'div',
+    { className: 'flex h-full items-center justify-center p-6' },
+    h(ErrorState, { title, description }, action)
+  )
+}
+
 function Tab({ rest }) {
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState(null) // { graph } or { failed: true }
@@ -28,28 +37,27 @@ function Tab({ rest }) {
   if (!result) return h('p', { className: 'p-3 text-xs text-muted-foreground' }, 'Mapping the galaxy…')
   if (!result.failed) return h(Galaxy, { graph: result.graph })
 
-  return h(
-    'div',
-    { className: 'flex h-full items-center justify-center p-6' },
-    h(
-      ErrorState,
-      {
-        title: 'The galaxy could not be loaded',
-        description:
-          'Enable the Agent Galaxy plugin for this agent, then restart the gateway. If it is already enabled, try again: the first map of a long history can take a while.'
-      },
-      h(Button, { type: 'button', variant: 'outline', onClick: () => setAttempt(n => n + 1) }, 'Retry')
-    )
+  return notice(
+    'The galaxy could not be loaded',
+    'Enable the Agent Galaxy plugin for this agent, then restart the gateway. If it is already enabled, try again: the first map of a long history can take a while.',
+    h(Button, { type: 'button', variant: 'outline', onClick: () => setAttempt(n => n + 1) }, 'Retry')
   )
 }
 
 function Page({ rest }) {
-  // ctx.rest reads the focused chat's agent. Start over when that changes, so one agent's map is
-  // never shown as another's.
-  const profile = useValue(host.state.profile)
+  // ctx.rest goes to the focused chat's owner. Start over when that changes, so one agent's map is
+  // never shown as another's. With no known owner it would read the window's own agent: ask nothing.
   const owner = useValue(host.state.focusedSessionOwner)
+  // What ctx.rest uses when the owner names no connection (a draft).
+  const connectionId = useValue(host.state.connectionId)
 
-  return h('div', { className: 'h-full' }, h(Tab, { key: `${owner?.connectionId ?? ''}/${profile}`, rest }))
+  return h(
+    'div',
+    { className: 'h-full' },
+    owner
+      ? h(Tab, { key: `${owner.connectionId || connectionId || ''}/${owner.profile}`, rest })
+      : notice('Hermes cannot tell which agent this chat belongs to', 'Open another chat or start a new one.')
+  )
 }
 
 export default {

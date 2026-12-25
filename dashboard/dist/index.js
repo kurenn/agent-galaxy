@@ -468,8 +468,10 @@
           // _destructor disposes the renderer but keeps its WebGL context, and browsers cap those.
           renderer.forceContextLoss();
           // React has removed the canvas by now, so controls.dispose() looked for its document in
-          // the detached tree and left this listener, which holds on to the camera and canvas.
+          // the detached tree and left these, which hold on to the camera and canvas (keyup is there
+          // while Control is down). Both names are private to three.js: recheck them when it changes.
           document.removeEventListener("keydown", controls._interceptControlDown, { capture: true });
+          document.removeEventListener("keyup", controls._interceptControlUp, { capture: true });
           fg.current = null;
         }
         space.current = null;
