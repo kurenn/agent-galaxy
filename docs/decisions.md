@@ -188,9 +188,9 @@ independent signals. Keep entries short, because they are found by plain-text se
   message that carries one of the message's own call ids; where the message or the database records
   none, at the first `delegate_task` result after it. For a session closed by compaction, only children
   whose `_delegate_from` marker names it count, so its continuation does not; a real child with a
-  missing or wrong marker is left out too. Without an `end_reason` column every child counts,
-  continuations included. The counts travel with flights, with no flag of their own. A burst draws at
-  most 24 sparks; the number shown is not capped.
+  missing or wrong marker is left out too. Without an `end_reason` column, children are not filtered
+  by continuation status, so a continuation can be counted. The counts travel with flights, with no
+  flag of their own. A burst draws at most 24 sparks; the number shown is not capped.
 - **Why:** The results of background work come before or long after the sub-agent starts, so their
   times put many in the wrong place, and results of several calls can come back in another order than
   the calls. Requiring a result after the message covers models that give every call the same id.
