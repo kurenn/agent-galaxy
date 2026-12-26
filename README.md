@@ -95,7 +95,9 @@ five group hubs cannot be hidden. A name that matches nothing is reported on std
 
 Tools and skills glow less after seven days without use, reaching their dimmest after 60 days;
 colour and size stay the same. Other stars do not fade. Hovering over or clicking a tool or skill
-unused for 14 days or more says how long it has been unused.
+unused for 14 days or more says how long it has been unused, counted to today even during a replay.
+A public export has only rough ages (0, 14, 30 or 60 days), so its stars start to dim at 14 days and
+can look brighter than their real age, in Replay too.
 
 ![The same galaxy 40 days earlier and today: unused tools and skills have dimmed](docs/fading.jpg)
 

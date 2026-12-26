@@ -134,8 +134,9 @@ independent signals. Keep entries short, because they are found by plain-text se
   in rough buckets of 0, 14, 30 and 60 days.
 - **Why:** Colour identifies the group and size shows usage; rough ages limit activity disclosure.
   Comparing public exports from different days can nevertheless reveal when a star crosses a step,
-  allowing its last use to be worked out. Filter finite numeric timestamps in SQL so damaged rows
-  cannot conceal a valid last use.
+  allowing its last use to be worked out. Filter finite numeric timestamps in SQL so text, blob
+  and infinite values cannot conceal a valid last use. A finite but wrong future time still counts
+  as used today.
 - **Scope:** `dashboard/galaxy_graph.py`, `dashboard/dist/index.js`, public exports
 - **Evidence:** this change
 - **Status:** active
