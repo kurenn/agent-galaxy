@@ -127,3 +127,15 @@ independent signals. Keep entries short, because they are found by plain-text se
 - **Scope:** `build()` in `dashboard/galaxy_graph.py`, `nodeShown` in `dashboard/dist/index.js`
 - **Evidence:** this change; the review on NousResearch/hermes-agent#176082
 - **Status:** active
+
+## 2026-12-25 — Fade unused tool and skill stars
+
+- **Decision:** Fade brightness only: full up to 7 days, faintest at 60. Publish unused ages
+  in rough buckets of 0, 14, 30 and 60 days.
+- **Why:** Colour identifies the group and size shows usage; rough ages limit activity disclosure.
+  Comparing public exports from different days can nevertheless reveal when a star crosses a step,
+  allowing its last use to be worked out. Filter finite numeric timestamps in SQL so damaged rows
+  cannot conceal a valid last use.
+- **Scope:** `dashboard/galaxy_graph.py`, `dashboard/dist/index.js`, public exports
+- **Evidence:** this change
+- **Status:** active
