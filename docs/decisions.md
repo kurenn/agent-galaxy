@@ -186,8 +186,9 @@ independent signals. Keep entries short, because they are found by plain-text se
   session's last assistant message at or before its start, by time and then id, that calls
   `delegate_task`, compaction copies removed. It counts at the first `delegate_task` result after that
   message that carries one of the message's own call ids; where the message or the database records
-  none, at the first `delegate_task` result after it. The counts travel with flights, with no flag of
-  their own. A burst draws at most 24 sparks; the number shown is not capped.
+  none, at the first `delegate_task` result after it. A session continued by compaction is not counted
+  as a sub-agent. The counts travel with flights, with no flag of their own. A burst draws at most 24
+  sparks; the number shown is not capped.
 - **Why:** The results of background work come before or long after the sub-agent starts, so their
   times put many in the wrong place, and results of several calls can come back in another order than
   the calls. Requiring a result after the message covers models that give every call the same id.

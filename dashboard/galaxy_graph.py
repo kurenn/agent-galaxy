@@ -147,28 +147,37 @@ _SKILL_VIEWS = (
 
 # One row for each delegate_task call of one session, with the two places a call keeps its id.
 _DELEGATIONS = (
-    "select m.timestamp, m.id, json_extract(j.value, '$.id'), json_extract(j.value, '$.call_id') "
+    "select m.timestamp, m.id, "  # json_extract() alone gives an object or array back as text, like an id
+    "case json_type(j.value, '$.id') when 'text' then json_extract(j.value, '$.id') end, "
+    "case json_type(j.value, '$.call_id') when 'text' then json_extract(j.value, '$.call_id') end "
     "from {messages} m, json_each(case when json_valid(m.tool_calls) then m.tool_calls else '[]' end) j "
     "where typeof(m.id)='integer' and typeof(m.timestamp) in ('integer','real') and m.timestamp between 0 and ? "
     "and case when j.type = 'object' then json_extract(j.value, '$.function.name') end = 'delegate_task'")
 
 
-def _bursts(state, columns, sid, results, now):
-    """{stop index: sub-agents started there} for one flight. *columns* are those of messages;
-    *results* holds (message id, call id, stop index) of each delegate_task result the flight
-    covers, in id order."""
+def _bursts(state, columns, session_columns, sid, results, now):
+    """{stop index: sub-agents started there} for one flight. *columns* are those of messages,
+    *session_columns* those of sessions; *results* holds (message id, call id, stop index) of each
+    delegate_task result the flight covers, in id order."""
     if not results:
         return {}
+    own = ""
+    if "end_reason" in session_columns:
+        # A session continued by compaction has the closed one as its parent and keeps its source. It also
+        # keeps its model_config, so only a sub-agent this session started is marked with this session's id.
+        marked = ("case when json_valid(model_config) then json_extract(model_config, '$._delegate_from') end=?1"
+                  if "model_config" in session_columns else "0")
+        own = f"and (not exists(select 1 from sessions where id=?1 and end_reason='compression') or {marked})"
     starts = [t for t, in state.execute(
-        "select started_at from sessions where parent_session_id=? and +source='subagent' "  # +: use the parent index
-        "and typeof(started_at) in ('integer','real') and started_at between 0 and ?", (sid, now))]
+        "select started_at from sessions where parent_session_id=?1 and +source='subagent' "  # +: use the parent index
+        "and typeof(started_at) in ('integer','real') and started_at between 0 and ?2 " + own, (sid, now))]
     if not starts:
         return {}
     calls = {}  # (time, message id) -> the ids of its delegate_task calls
     for sent, message, *names in state.execute(
             _DELEGATIONS.format(messages=_unique_messages(columns, "delegation")), (sid, now)):
         ids = calls.setdefault((sent, message), set())
-        ids.update([n for n in names if isinstance(n, str) and n][:1])  # `id`, else `call_id`
+        ids.update([n for n in names if n][:1])  # `id`, else `call_id`
     order = sorted(calls)  # by time, not id: what compaction carried forward has new ids
     times = [sent for sent, _ in order]
     owned = Counter(bisect_right(times, started) - 1 for started in starts)
@@ -347,7 +356,7 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
                             delegated.append((message, call_id, len(stops) - 1))
                     flight = {"channel": src, "stops": stops}
                     if "parent_session_id" in session_columns:
-                        flight["bursts"] = _bursts(state, columns, sid, delegated, now)
+                        flight["bursts"] = _bursts(state, columns, session_columns, sid, delegated, now)
                     if cut:
                         flight["cut"] = True
                     if not public:
@@ -1037,4 +1046,35 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
         original, copy = [delegate(10, "a"), done("a", 11)], delegate(50, "a")
         assert placed(["x"] + original + ["read", copy, done("a", 51)], 12, 60) == [[1, 1], [3, 1]]
         assert placed(["x"] + original + ["read", copy, done("a", 11)], 12, 60) == [[1, 1]]  # no result of its own
+
+        # An id that is not text is no id: `call_id` if that is text, else the first result after the message.
+        for odd in ({"x": 1}, [1]):
+            assert placed(["x", delegate(10, {"id": odd}), done("a", 11)], 11) == [[1, 1]], odd
+            assert placed(["x", delegate(10, {"call_id": odd}), done("a", 11)], 11) == [[1, 1]], odd
+            named = [delegate(10, {"id": odd, "call_id": "b"}), done("z", 6), "read", done("b", 11)]
+            assert placed(["x", delegate(5, "z")] + named, 10) == [[3, 1]], odd
+
+        # A sub-agent's session "p" continued by compaction: the continuation looks like a sub-agent it started.
+        def rotated(configs, ended="compression", without=None):
+            history({"p": ["x", delegate(10, "a"), done("a", 11)]}, [("p", 12)] * len(configs))
+            db = sqlite3.connect(Path(d) / "state.db")
+            db.executescript("alter table sessions add column end_reason;"
+                             "alter table sessions add column model_config;")
+            db.execute("update sessions set source='subagent', parent_session_id='g', end_reason=? where id='p'",
+                       (ended,))
+            db.executemany("update sessions set model_config=? where id=?",
+                           [(config, f"child-id-{i}") for i, config in enumerate(configs)])
+            if without:
+                db.execute(f"alter table sessions drop column {without}")
+            db.commit(); db.close()
+            return bursts().get("subagent")
+
+        real, inherited = '{"_delegate_from": "p"}', '{"_delegate_from": "g"}'
+        assert rotated([real, inherited]) == [[1, 1]]
+        unmarked = [None, "", "{}", '{"_delegate_from": null}', real[:-1], "[1]", '"p"', 7, b"\xff"]
+        assert rotated([real] + unmarked) == [[1, 1]]
+        assert rotated([real, inherited], without="model_config") is None
+        for ended in (None, "agent_close"):
+            assert rotated([real, inherited, None, real[:-1]], ended) == [[1, 4]], ended
+        assert rotated([real, inherited, None], without="end_reason") == [[1, 3]]
     print("galaxy_graph: ok")

@@ -152,10 +152,10 @@ for example "3 sub-agents", with the full number when there are more than 24. A 
 the session's last `delegate_task` call made at or before its start, and counts at that call's own
 result, matched by its call id; where the call or the database records no id, at the first
 `delegate_task` result after the call. Calls made in one message count together, at the first of
-their results. A sub-agent is left out if there is no such call or result, if that result is beyond
-the flight's limits above, or if the database does not record which session started it. Hiding
-`delegate_task` or the `subagent` channel with `--hide` removes every burst. With reduced motion
-there are no sparks, only the number.
+their results. A session continued by compaction is not counted as a sub-agent. A sub-agent is left
+out if there is no such call or result, if that result is beyond the flight's limits above, or if the
+database does not record which session started it. Hiding `delegate_task` or the `subagent` channel
+with `--hide` removes every burst. With reduced motion there are no sparks, only the number.
 
 ![Red sparks flying out from the delegate_task star](docs/supernova.jpg)
 
