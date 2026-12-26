@@ -120,14 +120,15 @@ _SKILL_VIEWS = (
     "case when json_type(args, '$.name') = 'text' then json_extract(args, '$.name') end end skill from calls) ")
 
 
-def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), unmatched=None, active_hours=False):
+def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), unmatched=None, active_hours=False, flights=False):
     """The graph for the Hermes home at *home*. *public* drops memory fact text and full
     project paths, for pages published outside the authenticated dashboard. *memory=False*
     leaves memory out entirely: entity names can name people and clients. *min_facts* skips
     memory entities with fewer facts (mostly noise). *hide* drops stars by name, any kind; the
     names that matched nothing are appended to the list *unmatched*, never to the graph.
     Activity by hour shows when someone works and sleeps: a public graph has it only with
-    *active_hours*, a private one always."""
+    *active_hours*, a private one always. Ordered tool paths can reveal session activity: a
+    public graph has flights only with *flights*, a private one always, including titles and times."""
     now = time.time()
     nodes, links = [], []
     hidden = {h.strip().casefold(): h.strip() for h in hide if h.strip()}
@@ -149,6 +150,7 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
         links.append({"source": a, "target": b, "kind": kind, "count": count})
 
     stats = {}
+    flight_rows = []
     hours = None
     project_by_name = {}
     state = _ro(home, "state.db")
@@ -239,6 +241,36 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
                     runs[src, folders[cwd]] += c
             for (src, key), c in runs.items():
                 link(f"channel:{src}", f"project:{key}", "runs-in", c)
+            if flights or not public:
+                columns = {row[1].lower() for row in state.execute("pragma table_info(sessions)")}
+                title_column = "title" if "title" in columns else "null"
+                sessions = state.execute(
+                    f"select id, source, started_at, {title_column} from (select id, source, started_at, {title_column}, "
+                    "row_number() over (partition by source order by started_at desc, id desc) flight_rank "
+                    "from sessions where typeof(started_at) in ('integer','real') and started_at between 0 and ? "
+                    "and tool_call_count >= 5) where flight_rank <= 10 order by source, started_at desc, flight_rank", (now,)).fetchall()
+                for sid, src, started, session_title in sessions:
+                    stops = []
+                    cut = False
+                    rows = state.execute("select tool_name from messages where session_id=? and role='tool' "
+                                         "and tool_name is not null order by id limit 2001", (sid,))
+                    for index, (tool,) in enumerate(rows):
+                        if index == 2000:
+                            cut = True
+                            break
+                        star = f"tool:{tool}"
+                        if stops and stops[-1] == star:
+                            continue
+                        if len(stops) == 200:
+                            cut = True
+                            break
+                        stops.append(star)
+                    flight = {"channel": src, "stops": stops}
+                    if cut:
+                        flight["cut"] = True
+                    if not public:
+                        flight.update(title=session_title[:80] if isinstance(session_title, str) else None, started=started)
+                    flight_rows.append(flight)
         state.close()
 
     mem = _ro(home, "memory_store.db") if memory else None
@@ -293,7 +325,20 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
             l["source"], l["target"] = rename.get(l["source"], l["source"]), rename.get(l["target"], l["target"])
     ids = {n["id"] for n in nodes}
     links = [l for l in links if l["source"] in ids and l["target"] in ids]  # e.g. a skill outside the top 40
-    return {"nodes": nodes, "links": links, "stats": stats, "built_at": now, **({"hours": hours} if hours else {})}
+    kept_flights = []
+    for flight in flight_rows:
+        channel = flight["channel"]
+        if f"channel:{channel}" not in ids:
+            continue
+        stops = []
+        for stop in flight["stops"]:
+            if stop in ids and (not stops or stops[-1] != stop):
+                stops.append(stop)
+        if len(stops) >= 2:
+            flight["stops"] = stops
+            kept_flights.append(flight)
+    return {"nodes": nodes, "links": links, "stats": stats, "built_at": now, **({"hours": hours} if hours else {}),
+            **({"flights": kept_flights} if kept_flights else {})}
 
 
 if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
@@ -335,6 +380,7 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
         g = build(d, public=True)
         assert not any("/" in str(v) for n in g["nodes"] for v in (n["id"], n["label"], *n["detail"].values())), "path leaked"
         assert not any("/" in l["source"] + l["target"] for l in g["links"]), "path leaked in a link"
+        assert "flights" not in g, "session flights leaked"
         assert "hours" not in g and "hours" in build(d), "activity hours leaked"
         assert all(n["idle"] is None for n in g["nodes"] if n["group"] not in ("tool", "skill"))
         assert {n["id"]: n["born"] for n in g["nodes"]}["tool:write"] == 0  # public: the day only
@@ -651,4 +697,69 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
         add([at(1, 1, 0)] * 200 + [at(1, 2, 0)] * 201 + [at(1, 3, 0)])  # 200/201 rounds to 100
         hours = build(d)["hours"]
         assert hours[1:3] == [99, 100] and hours.count(100) == 1, hours
+    with tempfile.TemporaryDirectory() as d:
+        db = sqlite3.connect(Path(d) / "state.db")
+        db.executescript("create table sessions(id, source, cwd, started_at, tool_call_count);"
+                         "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp);")
+        db.execute("insert into sessions values ('session-secret','cli','',1,5)")
+        db.executemany("insert into messages(session_id,role,tool_name,timestamp) values ('session-secret','tool',?,1)",
+                       [(x,) for x in ("read", "read", "write", "patch", "read")])
+        db.commit(); db.close()
+        assert build(d)["flights"][0]["stops"] == ["tool:read", "tool:write", "tool:patch", "tool:read"]
+        assert build(d, hide=("write",))["flights"][0]["stops"] == ["tool:read", "tool:patch", "tool:read"]
+        assert "flights" not in build(d, public=True)
+        assert build(d, public=True, flights=True)["flights"][0]["stops"] == ["tool:read", "tool:write", "tool:patch", "tool:read"]
+    with tempfile.TemporaryDirectory() as d:  # caps, filtering, titles, ordering and public privacy
+        db = sqlite3.connect(Path(d) / "state.db")
+        db.executescript("create table sessions(id, source, cwd, started_at, tool_call_count, title);"
+                         "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp);")
+        for i in range(12):
+            sid = "secret-session-%d" % i
+            db.execute("insert into sessions values (?, ?, ?, ?, ?, ?)", (sid, "cli", "", i + 1, 500, "secret title " + "x" * 100))
+            seq = ["a", "a", "b", "a"] if i != 11 else ["a", "a", "b"] * 210
+            db.executemany("insert into messages(session_id,role,tool_name,timestamp) values (?, ?, ?, ?)",
+                           [(sid, "tool", name, 1) for name in seq])
+        db.execute("insert into sessions values (?, ?, ?, ?, ?, ?)", ("few-calls", "cli", "", 13, 4, "few"))
+        db.execute("insert into sessions values (?, ?, ?, ?, ?, ?)", ("limit-test", "api", "", 12, 2100, None))
+        db.executemany("insert into messages(session_id,role,tool_name,timestamp) values (?, ?, ?, ?)",
+                       [("limit-test", "tool", "a", 1)] * 2000 + [("limit-test", "tool", "b", 1)])
+        for sid, started in [("bad", "123"), ("negative", -1), ("infinity", float("inf")), ("future", time.time() + 10000)]:
+            db.execute("insert into sessions values (?, ?, ?, ?, ?, ?)", (sid, "cli", "", started, 5, sid))
+        db.execute("alter table sessions add column rank")
+        db.execute("update sessions set rank=999")  # not the window's rank
+        db.commit(); db.close()
+        private = build(d)
+        assert len(private["flights"]) == 10
+        assert [f["started"] for f in private["flights"]] == list(range(12, 2, -1))
+        assert len(private["flights"][0]["title"]) == 80 and len(private["flights"][0]["stops"]) == 200
+        assert private["flights"][0]["cut"] is True
+        assert private["flights"][1]["stops"] == ["tool:a", "tool:b", "tool:a"]
+        assert "cut" not in private["flights"][1]
+        public = build(d, public=True, flights=True)
+        assert all(set(f) <= {"channel", "stops", "cut"} for f in public["flights"])
+        assert "secret-session" not in json.dumps(public) and "secret title" not in json.dumps(public)
+        assert "flights" not in build(d, public=True)
+        assert "flights" not in build(d, hide=("a", "b"))
+        assert "flights" not in build(d, hide=("cli",))
+    with tempfile.TemporaryDirectory() as d:  # both limits and filtering a cut flight
+        db = sqlite3.connect(Path(d) / "state.db")
+        db.executescript("create table sessions(id, source, cwd, started_at, tool_call_count);"
+                         "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp);")
+        cases = {
+            "over": ["patch"] + ["terminal"] * 1500 + ["browser"] * 900 + ["email"],
+            "exact": ["patch"] + ["terminal"] * 1500 + ["browser"] * 499,
+            "repeats": ["tool%d" % i for i in range(200)] + ["tool199"] * 10,
+        }
+        for channel, tools in cases.items():
+            db.execute("insert into sessions values (?, ?, '', 1, ?)", (channel, channel, len(tools)))
+            db.executemany("insert into messages(session_id,role,tool_name,timestamp) values (?, 'tool', ?, 1)",
+                           [(channel, tool) for tool in tools])
+        db.commit(); db.close()
+        by_channel = {f["channel"]: f for f in build(d)["flights"]}
+        assert by_channel["over"]["stops"] == ["tool:patch", "tool:terminal", "tool:browser"]
+        assert by_channel["over"].get("cut") is True, "more than 2000 tool messages must be cut"
+        assert "cut" not in by_channel["exact"], "exactly 2000 tool messages is complete"
+        assert len(by_channel["repeats"]["stops"]) == 200 and "cut" not in by_channel["repeats"]
+        hidden = {f["channel"]: f for f in build(d, hide=("terminal",))["flights"]}
+        assert hidden["over"]["stops"] == ["tool:patch", "tool:browser"] and hidden["over"]["cut"] is True
     print("galaxy_graph: ok")

@@ -152,3 +152,15 @@ independent signals. Keep entries short, because they are found by plain-text se
 - **Scope:** `dashboard/galaxy_graph.py`, `export.py`, `dashboard/dist/index.js`, public exports
 - **Evidence:** this change
 - **Status:** active
+
+## 2026-12-25 — Session flights in the graph
+
+- **Decision:** Include flights in private graphs, and public graphs only on request; select the
+  latest ten qualifying sessions per channel and serve them with the graph. Mark a flight cut when
+  either the 2,000-tool-message or 200-stop limit leaves part of it out; show its retained stop count.
+- **Why:** Ordered tool paths can reveal session activity, so publication must be deliberate.
+  Per-channel selection keeps quieter channels represented; embedding flights in the graph shares
+  the existing cache and works in static exports without a second route.
+- **Scope:** `dashboard/galaxy_graph.py`, `export.py`, `dashboard/dist/index.js`
+- **Evidence:** this change
+- **Status:** active

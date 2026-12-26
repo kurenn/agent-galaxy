@@ -91059,6 +91059,66 @@ function loadLib() {
       halo.material.opacity = level == null ? opacity : 0.2 + 0.4 * level;
     };
   }
+  function cometPosition(stars, at) {
+    const t4 = Math.max(0, Math.min(stars.length - 1, at));
+    const i2 = Math.floor(t4), u2 = t4 - i2, a3 = stars[i2], b2 = stars[Math.min(i2 + 1, stars.length - 1)];
+    const ax = a3.x || 0, ay = a3.y || 0, az = a3.z || 0;
+    const bx = b2.x || 0, by = b2.y || 0, bz = b2.z || 0;
+    return {
+      x: ax + (bx - ax) * u2,
+      y: ay + (by - ay) * u2 + Math.sin(Math.PI * u2) * Math.hypot(bx - ax, by - ay, bz - az) * 0.12,
+      z: az + (bz - az) * u2
+    };
+  }
+  function flyComet(scene, THREE, tex, stars, motion, onStop, onEnd) {
+    const lights = Array.from({ length: 13 }, (_2, i2) => {
+      const light = glow(
+        THREE,
+        tex,
+        "#ffffff",
+        i2 ? 24 - (i2 - 1) * (16 / 11) : 34,
+        i2 ? 0.6 - (i2 - 1) * (0.55 / 11) : 1
+      );
+      light.raycast = function() {
+      };
+      light.frustumCulled = false;
+      light.visible = false;
+      scene.add(light);
+      return light;
+    });
+    let frame2, last = null, at = 0, previous = -1, closed = false;
+    function tick(now4) {
+      if (closed) return;
+      const reduced = motion.matches;
+      const step2 = reduced ? 600 : Math.min(600, 4e4 / stars.length);
+      if (last != null) at += Math.min(1e3, Math.max(0, now4 - last)) / step2;
+      last = now4;
+      const index6 = Math.min(stars.length - 1, Math.floor(at));
+      if (index6 !== previous) {
+        previous = index6;
+        onStop(index6);
+      }
+      if (at >= stars.length) {
+        onEnd();
+        return;
+      }
+      lights.forEach(function(light, i2) {
+        light.visible = !reduced || i2 === 0;
+        const pos = cometPosition(stars, reduced ? index6 : at - i2 * 0.06);
+        light.position.set(pos.x, pos.y, pos.z);
+      });
+      frame2 = requestAnimationFrame(tick);
+    }
+    frame2 = requestAnimationFrame(tick);
+    return function() {
+      closed = true;
+      cancelAnimationFrame(frame2);
+      lights.forEach(function(light) {
+        scene.remove(light);
+        light.material.dispose();
+      });
+    };
+  }
   const nodeShown = (hid, until) => (n2) => !hid[n2.group] && (n2.born == null || n2.born < until);
   const linkShown = (hid, until) => (l2) => l2.kind in LINK_COLORS && nodeShown(hid, until)(l2.source) && nodeShown(hid, until)(l2.target);
   const DAY = 86400;
@@ -91120,6 +91180,9 @@ function loadLib() {
     const hiddenRef = useRef2({});
     const untilRef = useRef2(Infinity);
     const space = useRef2(null);
+    const [flightIndex, setFlightIndex] = useState3("");
+    const [flightStop, setFlightStop] = useState3(0);
+    const [sceneReady, setSceneReady] = useState3(0);
     const [shape, setShape] = useState3(savedShape);
     const shapeRef = useRef2(shape);
     const [data, setData] = useState3(graph || null);
@@ -91146,6 +91209,7 @@ function loadLib() {
       };
     }, [playing, day, days]);
     function play() {
+      setFlightIndex("");
       if (playing) {
         setPlaying(false);
         return;
@@ -91271,6 +91335,7 @@ function loadLib() {
           }, 8e3);
         });
         fg.current = g2;
+        setSceneReady((n2) => n2 + 1);
       }).catch(function(e3) {
         setError(String(e3));
       });
@@ -91317,6 +91382,27 @@ function loadLib() {
         material.opacity = brightness(node.idle, data && data.built_at, until);
       });
     }, [hidden, until]);
+    const starsById = new Map((data ? data.nodes : []).map((n2) => [n2.id, n2]));
+    const flights = (data && Array.isArray(data.flights) ? data.flights : []).filter((f2) => f2 && typeof f2.channel === "string" && starsById.has("channel:" + f2.channel) && Array.isArray(f2.stops) && f2.stops.length >= 2 && f2.stops.every((id) => typeof id === "string" && starsById.has(id) && starsById.get(id).group === "tool"));
+    const flight = flightIndex === "" ? null : flights[Number(flightIndex)];
+    useEffect3(function() {
+      setFlightIndex("");
+    }, [data]);
+    useEffect3(function() {
+      const g2 = fg.current, sp = space.current;
+      if (!flight || !g2 || !sp || hidden.tool) return;
+      const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+      setFlightStop(0);
+      return flyComet(
+        g2.scene(),
+        sp.THREE,
+        sp.tex,
+        flight.stops.map((id) => starsById.get(id)),
+        motion,
+        setFlightStop,
+        () => setFlightIndex("")
+      );
+    }, [data, flightIndex, sceneReady, hidden.tool]);
     const s2 = data && data.stats || {};
     const agentName = (data && data.nodes.find((n2) => n2.group === "agent") || {}).label || "";
     const fill = SDK.desktop;
@@ -91348,38 +91434,76 @@ function loadLib() {
           h3("input", {
             type: "checkbox",
             checked: !hidden[g2],
-            onChange: () => setHidden(Object.assign({}, hidden, { [g2]: !hidden[g2] }))
+            onChange: () => {
+              if (g2 === "tool" && !hidden[g2]) setFlightIndex("");
+              setHidden(Object.assign({}, hidden, { [g2]: !hidden[g2] }));
+            }
           }),
           h3("span", { style: { color: COLORS[g2] } }, "●"),
           g2
         ))
       ),
-      days > 1 && h3(
+      (days > 1 || flights.length > 0) && h3(
         "div",
-        { className: "flex items-center gap-3 text-xs" },
-        h3("button", {
+        { className: "flex flex-wrap items-center gap-3 text-xs" },
+        days > 1 && h3("button", {
           type: "button",
           onClick: play,
           "aria-label": playing ? "Pause replay" : "Replay the galaxy day by day",
           className: "bg-transparent border border-border rounded px-1 py-0.5 text-xs cursor-pointer"
         }, playing ? "❚❚ Pause" : "▶ Replay"),
-        h3("input", {
+        days > 1 && h3("input", {
           type: "range",
           min: 0,
           max: days - 1,
           value: day == null ? days - 1 : day,
           "aria-label": "Day",
           onChange: function(e3) {
+            setFlightIndex("");
             setPlaying(false);
             const v2 = Number(e3.target.value);
             setDay(v2 >= days - 1 ? null : v2);
           },
           style: { flex: 1, minWidth: 120 }
         }),
-        h3(
+        days > 1 && h3(
           "span",
           { className: "text-muted-foreground", style: { minWidth: 150, textAlign: "right" } },
           day == null ? "Today · " + fmt(days) + " days" : "Day " + (day + 1) + " · " + utcDay(start + day * DAY)
+        ),
+        flights.length > 0 && h3(
+          "select",
+          {
+            value: flightIndex,
+            disabled: !!hidden.tool,
+            "aria-label": "Fly a session",
+            className: "bg-transparent border border-border rounded px-1 py-0.5 text-xs",
+            style: { maxWidth: 220 },
+            onChange: function(e3) {
+              setPlaying(false);
+              setDay(null);
+              setFlightStop(0);
+              setFlightIndex(e3.target.value);
+            }
+          },
+          h3("option", { value: "", style: fill ? { color: "CanvasText", background: "Canvas" } : { color: "#000" } }, "Fly a session…"),
+          Array.from(new Set(flights.map((f2) => f2.channel))).map((channel) => h3(
+            "optgroup",
+            { key: channel, label: channel },
+            flights.map((f2, i2) => ({ f: f2, i: i2 })).filter((x2) => x2.f.channel === channel).map((x2, n2) => {
+              const f2 = x2.f, date = Number.isFinite(f2.started) ? new Date(f2.started * 1e3) : null;
+              const text2 = date && Number.isFinite(date.getTime()) ? (typeof f2.title === "string" && f2.title ? f2.title : "Untitled") + " · " + date.toLocaleDateString(void 0, { year: "numeric", month: "short", day: "numeric" }) : "Flight " + (n2 + 1);
+              return h3("option", { key: x2.i, value: String(x2.i), style: fill ? { color: "CanvasText", background: "Canvas" } : { color: "#000" } }, text2);
+            })
+          ))
+        ),
+        flight && h3(
+          "span",
+          { className: "text-muted-foreground" },
+          (starsById.get(flight.stops[flightStop]) || {}).label,
+          " · ",
+          flightStop + 1,
+          flight.cut ? " of the first " + flight.stops.length : " of " + flight.stops.length
         )
       ),
       error2 && h3("p", { className: "text-xs text-destructive" }, error2),

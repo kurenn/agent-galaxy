@@ -12,7 +12,9 @@ project, channel and memory-entity *names* and all counts are included. Entity n
 name people and clients: --min-facts N keeps only entities with at least N facts (which
 also drops most noise), --hide "a,b" drops stars by name (any kind) and warns about names
 it did not find, and --no-memory leaves memory out entirely.
---private keeps fact text, paths and activity by hour, for a page behind your own auth.
+--private keeps fact text, paths, activity by hour, and flight session titles and start times,
+for a page behind your own auth.
+--flights includes ordered tool paths in a public export; private exports include them already.
 Standard library only; reads the Hermes databases read-only and never writes them.
 """
 import argparse
@@ -34,8 +36,9 @@ def main():
                    help="the agent's Hermes home (default: $HERMES_HOME or ~/.hermes)")
     p.add_argument("--name", default="Hermes", help="agent name shown at the galaxy's core")
     p.add_argument("--out", default="galaxy-site", help="output directory (default: galaxy-site)")
-    p.add_argument("--private", action="store_true", help="also include memory fact text and full project paths")
+    p.add_argument("--private", action="store_true", help="also include memory fact text, full project paths, and flight session titles and start times")
     p.add_argument("--active-hours", action="store_true", help="also include activity by hour, so the core pulses (--private has it already)")
+    p.add_argument("--flights", action="store_true", help="include ordered tool paths (--private includes flights already)")
     p.add_argument("--no-memory", action="store_true", help="leave memory out entirely (entity names can name people)")
     p.add_argument("--min-facts", type=int, default=1, metavar="N", help="only memory entities with at least N facts (default 1)")
     p.add_argument("--hide", default="", metavar="NAMES", help="comma-separated star names to leave out, any kind")
@@ -50,7 +53,7 @@ def main():
     unmatched = []
     graph = galaxy_graph.build(home, a.name, public=not a.private, memory=not a.no_memory,
                                min_facts=a.min_facts, hide=a.hide.split(","), unmatched=unmatched,
-                               active_hours=a.active_hours)
+                               active_hours=a.active_hours, flights=a.flights)
     if unmatched:
         print(f"export.py: warning: --hide found no star it can leave out for: {', '.join(map(repr, unmatched))}",
               file=sys.stderr)
@@ -63,7 +66,7 @@ def main():
     (out / "index.html").write_text(page.replace("__AGENT_NAME__", html.escape(a.name)), encoding="utf-8")
 
     print(f"wrote {out}/ ({len(graph['nodes'])} stars, {len(graph['links'])} links, "
-          f"{'PRIVATE: includes memory text and paths' if a.private else 'public, no memory' if a.no_memory else 'public: no memory text or paths, but entity names'})")
+          f"{'PRIVATE: includes memory text, paths and session titles' if a.private else 'public, no memory' if a.no_memory else 'public: no memory text or paths, but entity names'})")
     print(f"preview: python3 -m http.server -d {out} 8000")
 
 
