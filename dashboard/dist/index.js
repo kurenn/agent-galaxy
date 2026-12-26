@@ -1,19 +1,43 @@
 // Agent Galaxy: 3D force graph of /api/plugins/agent-galaxy/graph (or an exported graph.json), drawn as a galaxy.
-// 3d-force-graph is pinned by version and Subresource Integrity, never bundled.
+// 3d-force-graph is pinned by version and Subresource Integrity and loaded from the CDN.
 // three.core.min.js is three r186 (the revision 3d-force-graph bundles), vendored
 // beside this file so the glow, disk and starfield objects need no other CDN.
+// The desktop tab (desktop/plugin.js) is built from this file, with both libraries bundled.
 (function () {
   "use strict";
 
+  // Everything that ties this file to a plain page. desktop-src/build.mjs cuts the lines from
+  // HOST:BEGIN to HOST:END and imports SDK, register and loadLib from desktop-src/host.js instead.
+  // HOST:BEGIN
   const SDK = window.__HERMES_PLUGIN_SDK__;
-  const { React } = SDK;
-  const { useState, useEffect, useRef } = SDK.hooks;
-  const h = React.createElement;
+  const register = (Component) => window.__HERMES_PLUGINS__.register("agent-galaxy", Component);
 
   const LIB_URL = "https://cdn.jsdelivr.net/npm/3d-force-graph@1.80.1/dist/3d-force-graph.min.js";
   const LIB_SRI = "sha384-i98VDQKdpyVrtyuFn0fjUWJBLBmxnqHqOANcvYe9HLJUgT2wPixa4ZkLd7Dh3VEk";
   // Beside this script, so the same file works in the dashboard and on an exported static site.
   const THREE_URL = new URL("three.core.min.js", document.currentScript.src).href;
+
+  let libPromise = null;
+  function loadLib() {
+    libPromise = libPromise || Promise.all([
+      window.ForceGraph3D ? window.ForceGraph3D : new Promise(function (resolve, reject) {
+        const s = document.createElement("script");
+        s.src = LIB_URL;
+        s.integrity = LIB_SRI;
+        s.crossOrigin = "anonymous";
+        s.onload = function () { resolve(window.ForceGraph3D); };
+        s.onerror = function () { reject(new Error("could not load 3d-force-graph")); };
+        document.head.appendChild(s);
+      }),
+      import(THREE_URL),
+    ]).catch(function (e) { libPromise = null; throw e; });
+    return libPromise;
+  }
+  // HOST:END
+
+  const { React } = SDK;
+  const { useState, useEffect, useRef } = SDK.hooks;
+  const h = React.createElement;
 
   const COLORS = {
     agent: "#fff1d0",
@@ -35,23 +59,6 @@
   };
   const ANIMATED = new Set(["flow", "uses-tool", "uses-skill", "runs-in"]);
   const DISK_R = 300; // spiral disk is built at this radius, then scaled to the layout
-
-  let libPromise = null;
-  function loadLib() {
-    libPromise = libPromise || Promise.all([
-      window.ForceGraph3D ? window.ForceGraph3D : new Promise(function (resolve, reject) {
-        const s = document.createElement("script");
-        s.src = LIB_URL;
-        s.integrity = LIB_SRI;
-        s.crossOrigin = "anonymous";
-        s.onload = function () { resolve(window.ForceGraph3D); };
-        s.onerror = function () { reject(new Error("could not load 3d-force-graph")); };
-        document.head.appendChild(s);
-      }),
-      import(THREE_URL),
-    ]).catch(function (e) { libPromise = null; throw e; });
-    return libPromise;
-  }
 
   // ---- space scenery -------------------------------------------------------
 
@@ -237,9 +244,14 @@
   // 3d-force-graph puts string tooltips in with innerHTML; labels come from transcripts and memory.
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 
+  // The detail panel stays dark in every theme, so the desktop tab cannot use the theme's muted colour there.
+  const muted = (classes) => SDK.desktop
+    ? { className: classes, style: { color: "#9aa0b4" } }
+    : { className: (classes + " text-muted-foreground").trim() };
+
   function Detail({ node }) {
     if (!node) {
-      return h("p", { className: "text-xs text-muted-foreground" },
+      return h("p", muted("text-xs"),
         "Click a star to inspect it. Drag to orbit, scroll to zoom.");
     }
     const d = node.detail || {};
@@ -253,18 +265,19 @@
     if (node.group === "project") rows.push(h("div", { key: "t" }, "tool calls: ", h("b", null, fmt(d.tool_calls))));
     if (d.type) rows.push(h("div", { key: "ty" }, "type: ", d.type));
     (node.connections || []).forEach(function (f, i) {
-      rows.push(h("div", { key: "f" + i, className: "text-muted-foreground" }, f));
+      rows.push(h("div", { key: "f" + i, ...muted("") }, f));
     });
     (Array.isArray(d.facts) ? d.facts : []).forEach(function (f, i) {
-      rows.push(h("li", { key: "m" + i, className: "text-muted-foreground" }, f));
+      rows.push(h("li", { key: "m" + i, ...muted("") }, f));
     });
     return h("div", { className: "text-xs space-y-1" },
       h("div", { className: "text-sm font-semibold", style: { color: COLORS[node.group] } },
-        node.label, " ", h("span", { className: "text-muted-foreground font-normal" }, node.group)),
+        node.label, " ", h("span", muted("font-normal"), node.group)),
       rows);
   }
 
-  function Galaxy() {
+  // The desktop tab fetches *graph* itself, to offer a retry; elsewhere it is fetched here.
+  function Galaxy({ graph }) {
     const el = useRef(null);
     const fg = useRef(null);
     const hiddenRef = useRef({});
@@ -272,7 +285,7 @@
     const space = useRef(null); // { THREE, tex, dust, flatten } once the scene exists
     const [shape, setShape] = useState(savedShape);
     const shapeRef = useRef(shape);
-    const [data, setData] = useState(null);
+    const [data, setData] = useState(graph || null);
     const [error, setError] = useState(null);
     const [selected, setSelected] = useState(null);
     const [hidden, setHidden] = useState({});
@@ -309,6 +322,7 @@
     }
 
     useEffect(function () {
+      if (graph) return;
       SDK.fetchJSON("/api/plugins/agent-galaxy/graph").then(setData).catch(function (e) { setError(String(e)); });
     }, []);
 
@@ -438,15 +452,28 @@
         });
         fg.current = g;
       }).catch(function (e) { setError(String(e)); });
-      const onResize = function () {
-        if (fg.current && el.current) fg.current.width(el.current.clientWidth).height(el.current.clientHeight);
-      };
-      window.addEventListener("resize", onResize);
+      // Panes resize without a window resize. A hidden one reports 0 × 0: keep the last size then.
+      const box = el.current;
+      const observer = new ResizeObserver(function () {
+        if (fg.current && box.clientWidth && box.clientHeight) fg.current.width(box.clientWidth).height(box.clientHeight);
+      });
+      observer.observe(box);
       return function () {
         disposed = true;
         clearTimeout(resumeTimer);
-        window.removeEventListener("resize", onResize);
-        if (fg.current) { fg.current._destructor(); fg.current = null; }
+        observer.disconnect();
+        if (fg.current) {
+          const renderer = fg.current.renderer(), controls = fg.current.controls();
+          fg.current._destructor();
+          // _destructor disposes the renderer but keeps its WebGL context, and browsers cap those.
+          renderer.forceContextLoss();
+          // React has removed the canvas by now, so controls.dispose() looked for its document in
+          // the detached tree and left these, which hold on to the camera and canvas (keyup is there
+          // while Control is down). Both names are private to three.js: recheck them when it changes.
+          document.removeEventListener("keydown", controls._interceptControlDown, { capture: true });
+          document.removeEventListener("keyup", controls._interceptControlUp, { capture: true });
+          fg.current = null;
+        }
         space.current = null;
       };
     }, [data]);
@@ -476,7 +503,9 @@
 
     const s = (data && data.stats) || {};
     const agentName = ((data && data.nodes.find((n) => n.group === "agent")) || {}).label || "";
-    return h("div", { className: "space-y-2" },
+    // The desktop page has a definite height to fill; the dashboard and static pages do not.
+    const fill = SDK.desktop;
+    return h("div", { className: fill ? "flex h-full flex-col gap-2 overflow-auto p-3" : "space-y-2" },
       h("div", { className: "flex flex-wrap items-center gap-3 text-xs" },
         h("span", { className: "font-semibold text-sm" }, agentName),
         ["sessions", "messages", "tool_calls", "facts"].filter((k) => k in s).map((k) =>
@@ -489,7 +518,7 @@
             try { localStorage.setItem(SHAPE_KEY, e.target.value); } catch (err) { /* per-viewer nicety only */ }
           },
           className: "bg-transparent border border-border rounded px-1 py-0.5 text-xs",
-        }, Object.keys(SHAPES).map((k) => h("option", { key: k, value: k, style: { color: "#000" } }, SHAPES[k].label))),
+        }, Object.keys(SHAPES).map((k) => h("option", { key: k, value: k, style: fill ? { color: "CanvasText", background: "Canvas" } : { color: "#000" } }, SHAPES[k].label))),
         h("button", { type: "button", onClick: saveImage, className: "bg-transparent border border-border rounded px-1 py-0.5 text-xs cursor-pointer" }, "Save image"),
         Object.keys(COLORS).filter((g) => g !== "agent" && (!data || data.nodes.some((n) => n.group === g))).map((g) =>
           h("label", { key: g, className: "flex items-center gap-1 cursor-pointer" },
@@ -506,8 +535,11 @@
           day == null ? "Today · " + fmt(days) + " days" : "Day " + (day + 1) + " · " + utcDay(start + day * DAY))),
       error && h("p", { className: "text-xs text-destructive" }, error),
       !data && !error && h("p", { className: "text-xs text-muted-foreground" }, "Mapping the galaxy…"),
-      h("div", { style: { position: "relative" } },
-        h("div", { ref: el, style: { height: "calc(100vh - var(--galaxy-chrome, 190px))", minHeight: 420, borderRadius: 8, overflow: "hidden" } }),
+      h("div", { style: fill ? { position: "relative", flex: 1, minHeight: 320 } : { position: "relative" } },
+        // Out of flow when filling, so the canvas never sets the size of the box it follows.
+        h("div", { ref: el, style: { borderRadius: 8, overflow: "hidden", ...(fill
+          ? { position: "absolute", inset: 0 }
+          : { height: "calc(100vh - var(--galaxy-chrome, 190px))", minHeight: 420 }) } }),
         h("div", {
           style: { position: "absolute", top: 12, right: 12, width: "min(300px, 60%)", maxHeight: "70%", overflowY: "auto",
             background: "rgba(5,6,15,0.82)", color: "#e6e6f0", padding: 12, borderRadius: 8,
@@ -515,5 +547,5 @@
         }, h(Detail, { node: selected }))));
   }
 
-  window.__HERMES_PLUGINS__.register("agent-galaxy", Galaxy);
+  register(Galaxy);
 })();
