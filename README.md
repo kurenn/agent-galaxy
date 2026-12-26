@@ -49,7 +49,7 @@ Hermes notes that `agent_galaxy.name` is not one of its own keys and saves it an
 plugin reads it.
 
 The data comes from `GET /api/plugins/agent-galaxy/graph`, which sits behind the dashboard's
-login like every plugin route. It includes memory fact text, so treat it as private.
+login like every plugin route. It includes memory fact text and session titles, so treat it as private.
 
 ## Static site
 
@@ -67,11 +67,13 @@ full project paths, and cuts a path inside a memory name to its last folder or f
 It also leaves out activity by hour unless you add `--active-hours`, which makes the core pulse
 there too. That puts `hours` in `graph.json`: for each hour of the day, its messages over the whole
 history as a percentage of the busiest hour's. It reveals when the agent is busy, and so can show
-when someone works and sleeps. Flights are also omitted unless `--flights` is given; that publishes
-ordered tool paths within individual sessions and their channels, though not titles or start times.
+when someone works and sleeps.
 It also includes the day (not the time) each star was first seen, which Replay uses, and the time
 the export was built (`built_at` in `graph.json`). For each tool and skill it also says roughly
-how long it has been unused: under 14 days, or at least 14, 30 or 60.
+how long it has been unused: under 14 days, or at least 14, 30 or 60. Flights are omitted unless
+`--flights` is given; that publishes ordered tool paths within individual sessions and their
+channels, though not titles or start times. Flights are listed newest first within each channel,
+so their relative order is visible.
 
 `--private` adds the fact text, full paths, exact first-seen times, exact numbers of unused days
 and activity by hour (memory names stay capped at 48 characters); it and the dashboard also include
@@ -87,8 +89,8 @@ also drops most of the noise; `--hide "name,other"` leaves out stars by name, of
 the shortened label on the page. It matches whole names only, and splits on commas, so a name
 containing a comma cannot be hidden this way. The agent's own name (set with `--name`) and the
 five group hubs cannot be hidden. A name that matches nothing is reported on stderr, unless
-`--min-facts` had already dropped it; check those before publishing. `--hide` does not edit session
-titles in private exports or the dashboard.
+`--min-facts` had already dropped it; check those before publishing. `--hide` does not change session
+titles in a private export.
 
 ## What you are looking at
 

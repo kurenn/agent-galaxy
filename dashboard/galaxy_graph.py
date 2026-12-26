@@ -245,10 +245,10 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
                 columns = {row[1].lower() for row in state.execute("pragma table_info(sessions)")}
                 title_column = "title" if "title" in columns else "null"
                 sessions = state.execute(
-                    f"select id, source, started_at, {title_column} from (select *, "
-                    "row_number() over (partition by source order by started_at desc, id desc) rank "
+                    f"select id, source, started_at, {title_column} from (select id, source, started_at, {title_column}, "
+                    "row_number() over (partition by source order by started_at desc, id desc) flight_rank "
                     "from sessions where typeof(started_at) in ('integer','real') and started_at between 0 and ? "
-                    "and tool_call_count >= 5) where rank <= 10 order by source, started_at desc, rank", (now,)).fetchall()
+                    "and tool_call_count >= 5) where flight_rank <= 10 order by source, started_at desc, flight_rank", (now,)).fetchall()
                 for sid, src, started, session_title in sessions:
                     stops = []
                     cut = False
@@ -725,6 +725,8 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
                        [("limit-test", "tool", "a", 1)] * 2000 + [("limit-test", "tool", "b", 1)])
         for sid, started in [("bad", "123"), ("negative", -1), ("infinity", float("inf")), ("future", time.time() + 10000)]:
             db.execute("insert into sessions values (?, ?, ?, ?, ?, ?)", (sid, "cli", "", started, 5, sid))
+        db.execute("alter table sessions add column rank")
+        db.execute("update sessions set rank=999")  # not the window's rank
         db.commit(); db.close()
         private = build(d)
         assert len(private["flights"]) == 10

@@ -91082,6 +91082,7 @@ function loadLib() {
       light.raycast = function() {
       };
       light.frustumCulled = false;
+      light.visible = false;
       scene.add(light);
       return light;
     });
@@ -91481,6 +91482,7 @@ function loadLib() {
             onChange: function(e3) {
               setPlaying(false);
               setDay(null);
+              setFlightStop(0);
               setFlightIndex(e3.target.value);
             }
           },

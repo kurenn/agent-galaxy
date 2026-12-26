@@ -272,6 +272,7 @@
         i ? 0.6 - (i - 1) * (0.55 / 11) : 1);
       light.raycast = function () {};
       light.frustumCulled = false;
+      light.visible = false;
       scene.add(light);
       return light;
     });
@@ -649,7 +650,7 @@
           day == null ? "Today · " + fmt(days) + " days" : "Day " + (day + 1) + " · " + utcDay(start + day * DAY)),
         flights.length > 0 && h("select", { value: flightIndex, disabled: !!hidden.tool, "aria-label": "Fly a session",
           className: "bg-transparent border border-border rounded px-1 py-0.5 text-xs", style: { maxWidth: 220 },
-          onChange: function (e) { setPlaying(false); setDay(null); setFlightIndex(e.target.value); } },
+          onChange: function (e) { setPlaying(false); setDay(null); setFlightStop(0); setFlightIndex(e.target.value); } },
           h("option", { value: "", style: fill ? { color: "CanvasText", background: "Canvas" } : { color: "#000" } }, "Fly a session…"),
           Array.from(new Set(flights.map((f) => f.channel))).map((channel) => h("optgroup", { key: channel, label: channel },
             flights.map((f, i) => ({ f, i })).filter((x) => x.f.channel === channel).map((x, n) => {

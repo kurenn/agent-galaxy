@@ -66,7 +66,7 @@ def main():
     (out / "index.html").write_text(page.replace("__AGENT_NAME__", html.escape(a.name)), encoding="utf-8")
 
     print(f"wrote {out}/ ({len(graph['nodes'])} stars, {len(graph['links'])} links, "
-          f"{'PRIVATE: includes memory text and paths' if a.private else 'public, no memory' if a.no_memory else 'public: no memory text or paths, but entity names'})")
+          f"{'PRIVATE: includes memory text, paths and session titles' if a.private else 'public, no memory' if a.no_memory else 'public: no memory text or paths, but entity names'})")
     print(f"preview: python3 -m http.server -d {out} 8000")
 
 
