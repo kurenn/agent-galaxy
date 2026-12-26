@@ -120,9 +120,9 @@ independent signals. Keep entries short, because they are found by plain-text se
 - **Decision:** Projects are keyed by the normalized folder: `posixpath.normpath` for POSIX paths
   (case counts; leading `//` is `/`), `ntpath` normpath and normcase for drive-letter and
   `\\server\share` paths (`\\?\` prefixes dropped). Public builds round every `born` down to the start
-  of its UTC day, so Replay's cutoff is exclusive. Ids of folders recorded with a trailing slash or
-  another odd spelling changed, and private ids of Windows folders are now lowercase, so old links to
-  those stars no longer open them.
+  of its UTC day, so Replay's cutoff is exclusive. This changed the ids of folders recorded with a
+  trailing slash or another odd spelling, and private ids of Windows folders recorded with capitals
+  or forward slashes. Old links to those stars no longer open them.
 - **Why:** Spellings of one folder became separate stars, and public exports carried the exact
   second each star was first seen, while Replay only needs the day.
 - **Scope:** `build()` in `dashboard/galaxy_graph.py`, `nodeShown` in `dashboard/dist/index.js`
