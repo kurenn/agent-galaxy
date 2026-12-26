@@ -94,14 +94,32 @@ def _ro(home, name):
     return db
 
 
-def _by_hour(state, now):
-    """Messages in each local hour of the day as a percentage of the busiest, or None without a time."""
+_USABLE_TIME = "typeof(timestamp) in ('integer','real') and timestamp between -1.7976931348623157e308 and 1.7976931348623157e308"
+
+
+def _unique_messages(columns, kind):
+    fields = {"tool": "id, session_id, tool_name, timestamp", "assistant": "session_id, timestamp, tool_calls",
+              "message": "timestamp"}[kind]
+    source_filter = {"tool": " where role='tool' and tool_name is not null",
+                     "assistant": " where role='assistant' and tool_calls like '%skill_view%'", "message": ""}[kind]
+    if "tool_call_id" not in columns:
+        return "(select " + fields + " from messages" + source_filter + ")"
+    keys = {"tool": "session_id, tool_call_id, tool_name, timestamp",
+            "assistant": "session_id, role, timestamp, tool_calls",
+            "message": "session_id, role, timestamp, tool_call_id, tool_name"}
+    eligible = {"tool": "tool_call_id is not null and tool_call_id != ''", "assistant": "1", "message": "1"}[kind]
+    return ("(select " + fields + " from (select " + fields + ", row_number() over (partition by " + keys[kind] +
+            ", case when " + _USABLE_TIME + " and " + eligible + " then null else id end order by id) copy_rank "
+            "from messages" + source_filter + ") where copy_rank=1)")
+
+
+def _by_hour(quarters):
+    """Messages in each local hour as a percentage of the busiest, or None without a time."""
     counts = [0] * 24
     # By quarter hour, which every current time zone offset and clock change is a multiple of.
-    for quarter, c in state.execute(
-            "select cast(timestamp / 900 as integer), count(*) from messages "
-            "where typeof(timestamp) in ('integer','real') and timestamp between 0 and ? group by 1", (now,)):
-        counts[time.localtime(quarter * 900).tm_hour] += c
+    for quarter, c in quarters:
+        if quarter is not None:
+            counts[time.localtime(quarter * 900).tm_hour] += c
     peak = max(counts)
     # 100 is the busiest hour's alone: rounding must not tie a quieter one with it, as the panel names the first.
     return [100 if c == peak else min(99, round(100 * c / peak)) for c in counts] if peak else None
@@ -114,8 +132,8 @@ _SKILL_VIEWS = (
     "with calls as (select m.session_id, m.timestamp, case when j.type = 'object' then "
     "case when json_extract(j.value, '$.function.name') = 'skill_view' "
     "then json_extract(j.value, '$.function.arguments') end end args "
-    "from messages m, json_each(case when json_valid(m.tool_calls) then m.tool_calls else '[]' end) j "
-    "where m.role='assistant' and m.tool_calls like '%skill_view%' limit -1), "
+    "from {messages} m, json_each(case when json_valid(m.tool_calls) then m.tool_calls else '[]' end) j "
+    "limit -1), "
     "views as (select session_id, timestamp, case when json_valid(args) then "
     "case when json_type(args, '$.name') = 'text' then json_extract(args, '$.name') end end skill from calls) ")
 
@@ -156,13 +174,25 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
     state = _ro(home, "state.db")
     if state:
         with state:
+            columns = {row[1].lower() for row in state.execute("pragma table_info(messages)")}
+            state.execute("pragma temp_store=memory")
+            state.execute("create temp table tool_messages as select * from " + _unique_messages(columns, "tool"))
+            state.execute("create temp table skill_views as " +
+                          _SKILL_VIEWS.format(messages=_unique_messages(columns, "assistant")) + "select * from views")
             stats["sessions"] = state.execute("select count(*) from sessions").fetchone()[0]
-            stats["messages"] = state.execute("select count(*) from messages").fetchone()[0]
+            messages = _unique_messages(columns, "message")
             if active_hours or not public:
-                hours = _by_hour(state, now)
+                quarters = state.execute(
+                    "select case when typeof(timestamp) in ('integer','real') and timestamp between 0 and ? "
+                    "then cast(timestamp / 900 as integer) end quarter, count(*) from " + messages + " group by 1", (now,)
+                ).fetchall()
+                stats["messages"] = sum(c for _, c in quarters)
+                hours = _by_hour(quarters)
+            else:
+                stats["messages"] = state.execute("select count(*) from " + messages).fetchone()[0]
 
             tools = state.execute(
-                "select tool_name, count(*), min(timestamp), " + _LAST_USE + " from messages where role='tool' and tool_name is not null "
+                "select tool_name, count(*), min(timestamp), " + _LAST_USE + " from tool_messages "
                 "group by 1 order by 2 desc").fetchall()
             stats["tool_calls"] = sum(c for _, c, _, _ in tools)
             node("hub:tools", "Tools", "hub", stats["tool_calls"])
@@ -173,13 +203,13 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
             # Which tool follows which, within a session: the agent's action flow.
             for prev, cur, c in state.execute(
                 "with t as (select tool_name, lag(tool_name) over (partition by session_id order by id) prev "
-                "from messages where role='tool' and tool_name is not null) "
+                "from tool_messages) "
                 "select prev, tool_name, count(*) c from t where prev is not null and prev != tool_name "
                 "group by 1, 2 order by c desc limit ?", (MAX_TRANSITIONS,)):
                 link(f"tool:{prev}", f"tool:{cur}", "flow", c)
 
             skills = state.execute(
-                _SKILL_VIEWS + "select skill, count(*), min(timestamp), " + _LAST_USE + " from views where skill != '' "
+                "select skill, count(*), min(timestamp), " + _LAST_USE + " from skill_views where skill != '' "
                 "group by 1 order by 2 desc limit ?", (MAX_SKILLS,)).fetchall()
             node("hub:skills", "Skills", "hub", sum(c for _, c, _, _ in skills))
             for skill, c, born, last in skills:
@@ -221,11 +251,11 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
                         link(f"project:{key}", f"{prefix}:{target}", kind, c)
 
             top_per_project(state.execute(
-                "select s.cwd, m.tool_name, count(*) from messages m join sessions s on s.id = m.session_id "
-                "where m.role='tool' and m.tool_name is not null and s.cwd != '' "
+                "select s.cwd, m.tool_name, count(*) from tool_messages m join sessions s on s.id = m.session_id "
+                "where s.cwd != '' "
                 "group by 1, 2 order by 3 desc"), "tool", "uses-tool")
             top_per_project(state.execute(
-                _SKILL_VIEWS + "select s.cwd, v.skill, count(*) from views v join sessions s on s.id = v.session_id "
+                "select s.cwd, v.skill, count(*) from skill_views v join sessions s on s.id = v.session_id "
                 "where v.skill != '' and s.cwd != '' group by 1, 2 order by 3 desc"), "skill", "uses-skill")
 
             channels = state.execute(
@@ -242,6 +272,7 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
             for (src, key), c in runs.items():
                 link(f"channel:{src}", f"project:{key}", "runs-in", c)
             if flights or not public:
+                state.execute("create index temp.tool_session on tool_messages(session_id, id)")
                 columns = {row[1].lower() for row in state.execute("pragma table_info(sessions)")}
                 title_column = "title" if "title" in columns else "null"
                 sessions = state.execute(
@@ -252,8 +283,7 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
                 for sid, src, started, session_title in sessions:
                     stops = []
                     cut = False
-                    rows = state.execute("select tool_name from messages where session_id=? and role='tool' "
-                                         "and tool_name is not null order by id limit 2001", (sid,))
+                    rows = state.execute("select tool_name from tool_messages where session_id=? order by id limit 2001", (sid,))
                     for index, (tool,) in enumerate(rows):
                         if index == 2000:
                             cut = True
@@ -762,4 +792,52 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
         assert len(by_channel["repeats"]["stops"]) == 200 and "cut" not in by_channel["repeats"]
         hidden = {f["channel"]: f for f in build(d, hide=("terminal",))["flights"]}
         assert hidden["over"]["stops"] == ["tool:patch", "tool:browser"] and hidden["over"]["cut"] is True
+    with tempfile.TemporaryDirectory() as d:  # compaction copies, including the flight limits
+        db = sqlite3.connect(Path(d) / "state.db")
+        db.executescript("create table sessions(id, source, cwd, started_at, tool_call_count);"
+                         "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp, tool_call_id);")
+        db.execute("insert into sessions values ('s','cli','/x/app',1,10)")
+        skill = json.dumps([call("{\"name\":\"copied\"}")])
+        rows = [("s","tool","a",None,3600,"constant"), ("s","tool","b",None,3601,"constant"),
+                ("s","tool","a",None,3601,"constant"), ("s","tool","a",None,3602,None),
+                ("s","tool","a",None,3602,None), ("s","tool","b",None,3603,""),
+                ("s","tool","b",None,3603,""), ("s","assistant",None,skill,3604,None),
+                ("s","user",None,None,7200,None), ("s","tool","b",None,3605,"constant")]
+        insert = "insert into messages(session_id,role,tool_name,tool_calls,timestamp,tool_call_id) values (?,?,?,?,?,?)"
+        db.executemany(insert, rows)
+        db.executemany(insert, rows[:3] + rows[:3] + [rows[7], rows[8]])
+        db.commit(); db.close()
+        before = (Path(d) / "state.db").read_bytes()
+        g = build(d)
+        assert (Path(d) / "state.db").read_bytes() == before
+        assert g["stats"]["messages"] == 8, g["stats"]
+        assert g["stats"]["tool_calls"] == 8, g["stats"]
+        assert {n["id"]: n["count"] for n in g["nodes"]}["skill:copied"] == 1
+        assert {l["target"]: l["count"] for l in g["links"] if l["kind"] == "uses-tool"} == {"tool:a": 4, "tool:b": 4}
+        assert [(l["source"], l["target"], l["count"]) for l in g["links"] if l["kind"] == "flow"] == [
+            ("tool:a", "tool:b", 2), ("tool:b", "tool:a", 1)]
+        assert g["flights"][0]["stops"] == ["tool:a", "tool:b", "tool:a", "tool:b"]
+        assert g["hours"][time.localtime(7200).tm_hour] == 14
+        db = sqlite3.connect(Path(d) / "state.db")
+        for sid, n in [("exact", 2000), ("over", 2001)]:
+            db.execute("insert into sessions values (?, ?, \"/x/app\", 1, ?)", (sid, sid, n))
+            batch = [(sid, "tool", "b" if i == 0 else "a", None, 10000 + i, "same") for i in range(n)]
+            db.executemany(insert, batch)
+            db.executemany(insert, batch[:100])
+        db.commit(); db.close()
+        flights = {f["channel"]: f for f in build(d)["flights"]}
+        assert "cut" not in flights["exact"] and flights["exact"]["stops"] == ["tool:b", "tool:a"]
+        assert flights["over"]["cut"] is True
+    with sqlite3.connect(":memory:") as db:  # bad timestamps and absent call ids
+        db.execute("create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp, tool_call_id)")
+        rows = [("s", "tool", "a", None, t, "id") for t in (None, None, "bad", "bad", float("inf"), float("inf"), 1, 1, 2)]
+        rows += [("s", "assistant", None, "[\"skill_view\"]", t, None) for t in (None, None, "bad", "bad", float("inf"), float("inf"), 1, 1)]
+        db.executemany("insert into messages(session_id,role,tool_name,tool_calls,timestamp,tool_call_id) values (?,?,?,?,?,?)", rows)
+        columns = {r[1] for r in db.execute("pragma table_info(messages)")}
+        assert db.execute("select count(*) from " + _unique_messages(columns, "tool")).fetchone()[0] == 8
+        assert db.execute("select count(*) from " + _unique_messages(columns, "assistant")).fetchone()[0] == 7
+        assert db.execute("select count(*) from " + _unique_messages(columns, "message")).fetchone()[0] == 15
+        assert db.execute("select count(*) from " + _unique_messages(columns - {"tool_call_id"}, "tool")).fetchone()[0] == 9
+        assert db.execute("select count(*) from " + _unique_messages(columns - {"tool_call_id"}, "assistant")).fetchone()[0] == 8
+        assert db.execute("select count(*) from " + _unique_messages(columns - {"tool_call_id"}, "message")).fetchone()[0] == 17
     print("galaxy_graph: ok")

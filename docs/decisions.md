@@ -164,3 +164,18 @@ independent signals. Keep entries short, because they are found by plain-text se
 - **Scope:** `dashboard/galaxy_graph.py`, `export.py`, `dashboard/dist/index.js`
 - **Evidence:** this change
 - **Status:** active
+
+## 2026-12-25 — Count compaction copies once
+
+- **Decision:** Keep the first tool result per session, call id, tool name and finite numeric timestamp;
+  keep the first assistant message per session, role, timestamp and tool calls. Message totals and
+  hours use session, role, timestamp, call id and tool name. Missing or empty call ids do not identify
+  tool copies; without the column no rows are considered copies.
+- **Why:** Call ids alone can repeat for real calls. Neither `active` nor `compacted` distinguishes
+  work that happened from work that did not, and older databases lack those columns. Copies with a
+  new timestamp still count. Copies carried into a new session also count. In-memory temporary tables
+  reuse deduplicated tool results in one pass instead of three and avoid sorting message text or other
+  unused columns.
+- **Scope:** `dashboard/galaxy_graph.py`
+- **Evidence:** this change
+- **Status:** active
