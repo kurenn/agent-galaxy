@@ -72,8 +72,10 @@ It also includes the day (not the time) each star was first seen, which Replay u
 the export was built (`built_at` in `graph.json`). For each tool and skill it also says roughly
 how long it has been unused: under 14 days, or at least 14, 30 or 60. Flights are omitted unless
 `--flights` is given; that publishes ordered tool paths within individual sessions and their
-channels, though not titles or start times. Flights are listed newest first within each channel,
-so their relative order is visible.
+channels, and how many sub-agents each delegating stop started, though not titles or start times.
+Those numbers carry no sub-agent's id, title, time, model or goal; sub-agent sessions are also
+flights of the `subagent` channel, like any other session. Flights are listed newest first within
+each channel, so their relative order is visible.
 
 `--private` adds the fact text, full paths, exact first-seen times, exact numbers of unused days
 and activity by hour (memory names stay capped at 48 characters); it and the dashboard also include
@@ -143,6 +145,24 @@ each star for 0.6 seconds. Public exports have flights only with `--flights`; pr
 session titles and local start dates.
 
 ![A comet flying between two tools](docs/comet.jpg)
+
+Where the session started sub-agents, the `delegate_task` star bursts as the comet reaches it: one
+spark per sub-agent, up to 24, flying out and fading over 1.2 seconds. The counter says how many,
+for example "3 sub-agents", with the full number when there are more than 24. A sub-agent belongs to
+the session's last `delegate_task` call made at or before its start, and counts at that call's own
+result, matched by its call id; where the call or the database records no id, at the first
+`delegate_task` result after the call. Calls made in one message count together, at the first of
+their results. A sub-agent is left out if there is no such call or result, if that result is beyond
+the flight's limits above, or if the database does not record which session started it. Hiding
+`delegate_task` or the `subagent` channel with `--hide` removes every burst. With reduced motion
+there are no sparks, only the number.
+
+When compaction closes a session and continues it in a new one, the new one is not counted as a
+sub-agent: for a session closed that way, only sub-agents that Hermes marked as started by it count,
+so one without that mark, or with a wrong one, is left out. A database that does not record why
+sessions ended cannot tell them apart, and there such a continuation can still be counted.
+
+![Red sparks flying out from the delegate_task star](docs/supernova.jpg)
 
 On an exported site, clicking a star puts it in the URL, so a link like
 `https://your-site/#skill:github-pr-workflow` opens with that star in view. Projects are keyed

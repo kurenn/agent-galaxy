@@ -14,7 +14,8 @@ also drops most noise), --hide "a,b" drops stars by name (any kind) and warns ab
 it did not find, and --no-memory leaves memory out entirely.
 --private keeps fact text, paths, activity by hour, and flight session titles and start times,
 for a page behind your own auth.
---flights includes ordered tool paths in a public export; private exports include them already.
+--flights includes ordered tool paths in a public export, with how many sub-agents each delegating
+stop started; private exports include them already.
 Standard library only; reads the Hermes databases read-only and never writes them.
 """
 import argparse
@@ -38,7 +39,7 @@ def main():
     p.add_argument("--out", default="galaxy-site", help="output directory (default: galaxy-site)")
     p.add_argument("--private", action="store_true", help="also include memory fact text, full project paths, and flight session titles and start times")
     p.add_argument("--active-hours", action="store_true", help="also include activity by hour, so the core pulses (--private has it already)")
-    p.add_argument("--flights", action="store_true", help="include ordered tool paths (--private includes flights already)")
+    p.add_argument("--flights", action="store_true", help="include ordered tool paths and sub-agent counts (--private includes flights already)")
     p.add_argument("--no-memory", action="store_true", help="leave memory out entirely (entity names can name people)")
     p.add_argument("--min-facts", type=int, default=1, metavar="N", help="only memory entities with at least N facts (default 1)")
     p.add_argument("--hide", default="", metavar="NAMES", help="comma-separated star names to leave out, any kind")

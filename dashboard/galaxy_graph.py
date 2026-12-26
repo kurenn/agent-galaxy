@@ -11,6 +11,7 @@ import posixpath
 import re
 import sqlite3
 import time
+from bisect import bisect_right
 from collections import Counter
 from pathlib import Path
 
@@ -98,16 +99,22 @@ _USABLE_TIME = "typeof(timestamp) in ('integer','real') and timestamp between -1
 
 
 def _unique_messages(columns, kind):
-    fields = {"tool": "id, session_id, tool_name, timestamp", "assistant": "session_id, timestamp, tool_calls",
-              "message": "timestamp"}[kind]
+    """A subquery of the rows of one *kind* without compaction's copies; "delegation" takes a session id."""
+    call_id = "tool_call_id" if "tool_call_id" in columns else "null as tool_call_id"
+    fields = {"tool": "id, session_id, tool_name, timestamp, " + call_id, "assistant": "session_id, timestamp, tool_calls",
+              "delegation": "id, timestamp, tool_calls", "message": "timestamp"}[kind]
     source_filter = {"tool": " where role='tool' and tool_name is not null",
-                     "assistant": " where role='assistant' and tool_calls like '%skill_view%'", "message": ""}[kind]
+                     "assistant": " where role='assistant' and tool_calls like '%skill_view%'",
+                     "delegation": " where session_id=? and role='assistant' and tool_calls like '%delegate_task%'",
+                     "message": ""}[kind]
     if "tool_call_id" not in columns:
         return "(select " + fields + " from messages" + source_filter + ")"
     keys = {"tool": "session_id, tool_call_id, tool_name, timestamp",
             "assistant": "session_id, role, timestamp, tool_calls",
+            "delegation": "session_id, role, timestamp, tool_calls",
             "message": "session_id, role, timestamp, tool_call_id, tool_name"}
-    eligible = {"tool": "tool_call_id is not null and tool_call_id != ''", "assistant": "1", "message": "1"}[kind]
+    eligible = {"tool": "tool_call_id is not null and tool_call_id != ''", "assistant": "1", "delegation": "1",
+                "message": "1"}[kind]
     return ("(select " + fields + " from (select " + fields + ", row_number() over (partition by " + keys[kind] +
             ", case when " + _USABLE_TIME + " and " + eligible + " then null else id end order by id) copy_rank "
             "from messages" + source_filter + ") where copy_rank=1)")
@@ -138,6 +145,55 @@ _SKILL_VIEWS = (
     "case when json_type(args, '$.name') = 'text' then json_extract(args, '$.name') end end skill from calls) ")
 
 
+# One row for each delegate_task call of one session, with the two places a call keeps its id.
+_DELEGATIONS = (
+    "select m.timestamp, m.id, "  # json_extract() alone gives an object or array back as text, like an id
+    "case json_type(j.value, '$.id') when 'text' then json_extract(j.value, '$.id') end, "
+    "case json_type(j.value, '$.call_id') when 'text' then json_extract(j.value, '$.call_id') end "
+    "from {messages} m, json_each(case when json_valid(m.tool_calls) then m.tool_calls else '[]' end) j "
+    "where typeof(m.id)='integer' and typeof(m.timestamp) in ('integer','real') and m.timestamp between 0 and ? "
+    "and case when j.type = 'object' then json_extract(j.value, '$.function.name') end = 'delegate_task'")
+
+
+def _bursts(state, columns, session_columns, sid, results, now):
+    """{stop index: sub-agents started there} for one flight. *columns* are those of messages,
+    *session_columns* those of sessions; *results* holds (message id, call id, stop index) of each
+    delegate_task result the flight covers, in id order."""
+    if not results:
+        return {}
+    own = ""
+    if "end_reason" in session_columns:
+        # A session continued by compaction has the closed one as its parent and keeps its source. It also
+        # keeps its model_config, so only a sub-agent this session started is marked with this session's id.
+        marked = ("case when json_valid(model_config) then json_extract(model_config, '$._delegate_from') end=?1"
+                  if "model_config" in session_columns else "0")
+        own = f"and (not exists(select 1 from sessions where id=?1 and end_reason='compression') or {marked})"
+    starts = [t for t, in state.execute(
+        "select started_at from sessions where parent_session_id=?1 and +source='subagent' "  # +: use the parent index
+        "and typeof(started_at) in ('integer','real') and started_at between 0 and ?2 " + own, (sid, now))]
+    if not starts:
+        return {}
+    calls = {}  # (time, message id) -> the ids of its delegate_task calls
+    for sent, message, *names in state.execute(
+            _DELEGATIONS.format(messages=_unique_messages(columns, "delegation")), (sid, now)):
+        ids = calls.setdefault((sent, message), set())
+        ids.update([n for n in names if n][:1])  # `id`, else `call_id`
+    order = sorted(calls)  # by time, not id: what compaction carried forward has new ids
+    times = [sent for sent, _ in order]
+    owned = Counter(bisect_right(times, started) - 1 for started in starts)
+    del owned[-1]  # started before any call
+    result_ids = [message for message, _, _ in results]
+    counts = Counter()
+    for call, started in owned.items():
+        wanted = calls[order[call]] if "tool_call_id" in columns else None
+        # Only a result after the message: some local models give every call the same id.
+        for _, call_id, stop in results[bisect_right(result_ids, order[call][1]):]:
+            if not wanted or call_id in wanted:
+                counts[stop] += started
+                break
+    return counts
+
+
 def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), unmatched=None, active_hours=False, flights=False):
     """The graph for the Hermes home at *home*. *public* drops memory fact text and full
     project paths, for pages published outside the authenticated dashboard. *memory=False*
@@ -146,7 +202,8 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
     names that matched nothing are appended to the list *unmatched*, never to the graph.
     Activity by hour shows when someone works and sleeps: a public graph has it only with
     *active_hours*, a private one always. Ordered tool paths can reveal session activity: a
-    public graph has flights only with *flights*, a private one always, including titles and times."""
+    public graph has flights only with *flights*, a private one always, including titles and times.
+    A flight also counts the sub-agents its session started at each delegating stop."""
     now = time.time()
     nodes, links = [], []
     hidden = {h.strip().casefold(): h.strip() for h in hide if h.strip()}
@@ -273,29 +330,33 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
                 link(f"channel:{src}", f"project:{key}", "runs-in", c)
             if flights or not public:
                 state.execute("create index temp.tool_session on tool_messages(session_id, id)")
-                columns = {row[1].lower() for row in state.execute("pragma table_info(sessions)")}
-                title_column = "title" if "title" in columns else "null"
+                session_columns = {row[1].lower() for row in state.execute("pragma table_info(sessions)")}
+                title_column = "title" if "title" in session_columns else "null"
                 sessions = state.execute(
                     f"select id, source, started_at, {title_column} from (select id, source, started_at, {title_column}, "
                     "row_number() over (partition by source order by started_at desc, id desc) flight_rank "
                     "from sessions where typeof(started_at) in ('integer','real') and started_at between 0 and ? "
                     "and tool_call_count >= 5) where flight_rank <= 10 order by source, started_at desc, flight_rank", (now,)).fetchall()
                 for sid, src, started, session_title in sessions:
-                    stops = []
+                    stops, delegated = [], []
                     cut = False
-                    rows = state.execute("select tool_name from tool_messages where session_id=? order by id limit 2001", (sid,))
-                    for index, (tool,) in enumerate(rows):
+                    rows = state.execute("select tool_name, id, tool_call_id from tool_messages where session_id=? "
+                                         "order by id limit 2001", (sid,))
+                    for index, (tool, message, call_id) in enumerate(rows):
                         if index == 2000:
                             cut = True
                             break
                         star = f"tool:{tool}"
-                        if stops and stops[-1] == star:
-                            continue
-                        if len(stops) == 200:
-                            cut = True
-                            break
-                        stops.append(star)
+                        if not stops or stops[-1] != star:
+                            if len(stops) == 200:
+                                cut = True
+                                break
+                            stops.append(star)
+                        if tool == "delegate_task" and type(message) is int:
+                            delegated.append((message, call_id, len(stops) - 1))
                     flight = {"channel": src, "stops": stops}
+                    if "parent_session_id" in session_columns:
+                        flight["bursts"] = _bursts(state, columns, session_columns, sid, delegated, now)
                     if cut:
                         flight["cut"] = True
                     if not public:
@@ -360,12 +421,18 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
         channel = flight["channel"]
         if f"channel:{channel}" not in ids:
             continue
-        stops = []
-        for stop in flight["stops"]:
-            if stop in ids and (not stops or stops[-1] != stop):
+        stops, bursts, found = [], Counter(), flight.pop("bursts", {})
+        for index, stop in enumerate(flight["stops"]):
+            if stop not in ids:
+                continue
+            if not stops or stops[-1] != stop:
                 stops.append(stop)
+            if index in found:  # it follows its stop, and stops merged here add up
+                bursts[len(stops) - 1] += found[index]
         if len(stops) >= 2:
             flight["stops"] = stops
+            if bursts and "channel:subagent" in ids:  # hiding the channel hides what it started
+                flight["bursts"] = [list(burst) for burst in sorted(bursts.items())]
             kept_flights.append(flight)
     return {"nodes": nodes, "links": links, "stats": stats, "built_at": now, **({"hours": hours} if hours else {}),
             **({"flights": kept_flights} if kept_flights else {})}
@@ -840,4 +907,174 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
         assert db.execute("select count(*) from " + _unique_messages(columns - {"tool_call_id"}, "tool")).fetchone()[0] == 9
         assert db.execute("select count(*) from " + _unique_messages(columns - {"tool_call_id"}, "assistant")).fetchone()[0] == 8
         assert db.execute("select count(*) from " + _unique_messages(columns - {"tool_call_id"}, "message")).fetchone()[0] == 17
+    with tempfile.TemporaryDirectory() as d:  # sub-agents: a count at the stop where each was started
+        def history(parents, children, ids=True):
+            (Path(d) / "state.db").unlink(missing_ok=True)
+            db = sqlite3.connect(Path(d) / "state.db")
+            db.executescript(
+                "create table sessions(id, source, cwd, started_at, tool_call_count, title, parent_session_id);"
+                "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp,"
+                " content, tool_call_id);")
+            # An event: "tool", done(...) for a result with a call id, or (time, tool_calls) of an assistant message.
+            for sid, events in parents.items():
+                db.execute("insert into sessions values (?,?,'',1,5,null,null)", (sid, sid))
+                db.executemany(
+                    "insert into messages(session_id,role,tool_name,tool_calls,timestamp,content,tool_call_id)"
+                    " values (?,?,?,?,?,?,?)",
+                    [(sid, "tool", e, None, 1, None, None) if isinstance(e, str) else
+                     (sid, "tool", e[0], None, e[2], None, e[1]) if isinstance(e, list) else
+                     (sid, "assistant", None, e[1], e[0], "delegate_task", None) for e in events])
+            if not ids:
+                db.execute("alter table messages drop column tool_call_id")
+            for i, (parent, started) in enumerate(children):
+                db.execute("insert into sessions values (?,'subagent','',?,0,?,?)",
+                           (f"child-id-{i}", started, f"child title {i}", parent))
+            db.commit(); db.close()
+
+        def flown(**options):
+            return {f["channel"]: f for f in build(d, **options).get("flights", [])}
+
+        def bursts(**options):
+            return {channel: f["bursts"] for channel, f in flown(**options).items() if "bursts" in f}
+
+        def delegate(at, *ids):  # one message; an id that is a dict gives the call's id fields as they are
+            fields = [i if isinstance(i, dict) else {"id": i} for i in ids] or [{}]
+            return at, json.dumps([dict(call("{}", "delegate_task"), **f) for f in fields])
+
+        def done(call_id, at, tool="delegate_task"):
+            return [tool, call_id, at]
+
+        mention = json.dumps([call('{"command": "grep delegate_task"}', "terminal")])
+        history({"p": ["read", delegate(100), "delegate_task", "write",
+                       delegate(200), "delegate_task", "patch",
+                       delegate(9000), "delegate_task", "read", (9500, mention), (9500, None), "email",
+                       delegate(9700), "delegate_task"]},
+                [("p", 102), ("p", 103), ("p", 104),  # after their result, as background work starts
+                 ("p", 201), ("p", 9600),  # the mention at 9500 is no call: this belongs to 9000
+                 ("p", 50), ("nobody", 102)])
+        for public in (True, False):
+            assert bursts(public=public, flights=True) == {"p": [[1, 3], [3, 1], [5, 1]]}, bursts(public=public, flights=True)
+        assert [flown()["p"]["stops"][i] for i in (1, 3, 5)] == ["tool:delegate_task"] * 3
+        history({"p": ["read", delegate(100), "delegate_task", "write"]}, [("p", 101)])
+        assert bursts() == {"p": [[1, 1]]}
+        db = sqlite3.connect(Path(d) / "state.db")
+        db.execute("update messages set timestamp = 7300 where role = 'tool'")  # a result hours after the start
+        db.commit(); db.close()
+        assert bursts() == {"p": [[1, 1]]}
+        g = build(d, public=True)
+        assert "flights" not in g and not re.search("child.id|child title", json.dumps(g))
+        for public in (True, False):
+            g = build(d, public=public, flights=True)
+            assert not re.search("child.id|child title", json.dumps(g))
+        assert set(build(d, public=True, flights=True)["flights"][0]) == {"channel", "stops", "bursts"}
+
+        two = ["x", delegate(10), "delegate_task", "read", delegate(20), "delegate_task", "write",
+               delegate(30), "delegate_task"]
+        history({"p": two}, [("p", 11), ("p", 12), ("p", 21)] + [("p", 31)] * 4)
+        assert bursts() == {"p": [[1, 2], [3, 1], [5, 4]]}
+        assert bursts(hide=["read"]) == {"p": [[1, 3], [3, 4]]}, bursts(hide=["read"])
+        assert bursts(hide=["x"]) == {"p": [[0, 2], [2, 1], [4, 4]]}
+        for hidden in ("delegate_task", "subagent"):
+            assert flown(hide=[hidden]) and not bursts(hide=[hidden]), hidden
+            assert not bursts(public=True, flights=True, hide=[hidden]), hidden
+
+        # Beyond a limit, or with no result yet, a sub-agent is left out: never moved to an earlier call.
+        early = [delegate(10), "delegate_task"]
+        late = [delegate(20), "delegate_task"]
+        history({"rows": early + ["a"] * 1999 + late,
+                 "straddle": early + ["a"] * 1998 + [delegate(20), "a", "delegate_task"],
+                 "stops": early + ["a", "b"] * 99 + ["a"] + late,
+                 "exact": early + ["a", "b"] * 99 + late,
+                 "running": early + ["a", delegate(20)]},
+                [(sid, at) for sid in ("rows", "straddle", "stops", "exact", "running") for at in (11, 21)])
+        assert bursts() == {"rows": [[0, 1]], "straddle": [[0, 1]], "stops": [[0, 1]],
+                            "exact": [[0, 1], [199, 1]], "running": [[0, 1]]}, bursts()
+
+        # Odd values in the columns read here add nothing and break nothing.
+        call_json = delegate(0)[1]
+        history({"p": ["read", delegate(10), "delegate_task", (20, call_json[:-3]), (20, "delegate_task"),
+                       (20, b"delegate_task"), (20, 7), (20, '["delegate_task", null, {"function": "delegate_task"}]'),
+                       ("bad", call_json), (None, call_json), (float("inf"), call_json), (b"1", call_json),
+                       "delegate_task", "write"]},
+                [("p", t) for t in (11, "21", b"21", float("inf"), float("-inf"), -1, None, time.time() + 10000)]
+                + [(parent, 11) for parent in (None, b"p", 1, 1.5, float("inf"), "P")])
+        db = sqlite3.connect(Path(d) / "state.db")
+        db.execute("insert into sessions values ('other','cli','',11,0,null,'p')")  # continued, not delegated
+        db.execute("insert into sessions values ('odd',cast(x'73eda080' as text),'',11,0,null,cast(x'70eda080' as text))")
+        db.commit(); db.close()
+        for public in (True, False):
+            g = build(d, public=public, flights=True)
+            json.dumps(g, allow_nan=False)
+            assert g["flights"][0]["bursts"] == [[1, 1]], g["flights"]
+        db = sqlite3.connect(Path(d) / "state.db")  # an older store: no parent_session_id
+        db.execute("alter table sessions rename column parent_session_id to unused")
+        db.commit(); db.close()
+        assert flown() and not bursts()
+
+        def placed(events, *started, **options):
+            history({"p": events}, [("p", t) for t in started], **options)
+            return bursts().get("p")
+
+        # Compaction stores a stretch again, with new ids and the old times.
+        stretch = [delegate(10, "a"), done("a", 11), done("w", 13, "write"), delegate(20, "b"), done("b", 21)]
+        later = [done("r", 29, "read"), delegate(30, "c"), done("c", 31)]
+        for times in (1, 2, 3):  # as stored, copied once, copied twice
+            got = placed(["read"] + stretch * times + later, 12, 14, 22, 25, 32)
+            assert got == [[1, 2], [3, 2], [5, 1]], (times, got)
+        # Id order is not time order: here the earlier call's rows were stored after the later one's.
+        stored_late = ["x", delegate(20, "b"), done("b", 21), "read", delegate(10, "a"), done("a", 11)]
+        assert placed(stored_late, 12, 13, 22) == [[1, 1], [3, 2]]
+        # Results in the opposite order: each call's own id says which is which.
+        crossed = ["x", delegate(10, "a"), delegate(20, "b"), done("b", 21), "read", done("a", 22)]
+        assert placed(crossed, 11, 12, 23) == [[1, 1], [3, 2]]
+        assert placed(crossed, 11, 12, 23, ids=False) == [[1, 3]]  # no tool_call_id: the first result after
+        # One message with two calls: the first result of either, whichever id is listed first.
+        for named in (("a", "b"), ("b", "a"), ({"call_id": "b"}, {"id": "a", "call_id": "z"})):
+            pair = ["x", delegate(5, "z"), delegate(10, *named), done("z", 6), "read", done("b", 11), "write",
+                    done("a", 12)]
+            assert placed(pair, 10, 11, 12) == [[3, 3]], named
+        # The same id on every call, as some local models give: only a result after the message counts.
+        same = [delegate(10, "k"), done("k", 11), "read", delegate(20, "k"), done("k", 21)]
+        assert placed(["x"] + same + same, 12, 22, 22) == [[1, 1], [3, 2]]  # copied too
+        assert placed(["x"] + same, 12, 22, 22, ids=False) == [[1, 1], [3, 2]]
+        # No result with the call's id: left out, not moved to another call's. No id in the message: the first after.
+        assert placed(["x", delegate(10, "a"), delegate(20, "b"), done("b", 21)], 11, 21) == [[1, 1]]
+        assert placed(["x", delegate(10, "a"), done(b"a", 11)], 11) is None
+        for named in ((), ("",), (5,)):
+            assert placed(["x", delegate(10, *named), done("a", 11)], 11) == [[1, 1]], named
+        # A copy saved with a new time counts as a call of its own, so what started after that time is its.
+        original, copy = [delegate(10, "a"), done("a", 11)], delegate(50, "a")
+        assert placed(["x"] + original + ["read", copy, done("a", 51)], 12, 60) == [[1, 1], [3, 1]]
+        assert placed(["x"] + original + ["read", copy, done("a", 11)], 12, 60) == [[1, 1]]  # no result of its own
+
+        # An id that is not text is no id: `call_id` if that is text, else the first result after the message.
+        for odd in ({"x": 1}, [1]):
+            assert placed(["x", delegate(10, {"id": odd}), done("a", 11)], 11) == [[1, 1]], odd
+            assert placed(["x", delegate(10, {"call_id": odd}), done("a", 11)], 11) == [[1, 1]], odd
+            named = [delegate(10, {"id": odd, "call_id": "b"}), done("z", 6), "read", done("b", 11)]
+            assert placed(["x", delegate(5, "z")] + named, 10) == [[3, 1]], odd
+
+        # A sub-agent's session "p" continued by compaction: the continuation looks like a sub-agent it started.
+        def rotated(configs, ended="compression", without=None):
+            history({"p": ["x", delegate(10, "a"), done("a", 11)]}, [("p", 12)] * len(configs))
+            db = sqlite3.connect(Path(d) / "state.db")
+            db.executescript("alter table sessions add column end_reason;"
+                             "alter table sessions add column model_config;")
+            db.execute("update sessions set source='subagent', parent_session_id='g', end_reason=? where id='p'",
+                       (ended,))
+            db.executemany("update sessions set model_config=? where id=?",
+                           [(config, f"child-id-{i}") for i, config in enumerate(configs)])
+            if without:
+                db.execute(f"alter table sessions drop column {without}")
+            db.commit(); db.close()
+            return bursts().get("subagent")
+
+        real, inherited = '{"_delegate_from": "p"}', '{"_delegate_from": "g"}'
+        assert rotated([real, inherited]) == [[1, 1]]
+        unmarked = [None, "", "{}", '{"_delegate_from": null}', real[:-1], "[1]", '"p"', 7, b"\xff"]
+        assert rotated([real] + unmarked) == [[1, 1]]
+        assert rotated([real, inherited], without="model_config") is None
+        for ended in (None, "agent_close"):
+            assert rotated([real, inherited, None, real[:-1]], ended) == [[1, 4]], ended
+        assert rotated([real, inherited, None], without="end_reason") == [[1, 3]]
     print("galaxy_graph: ok")

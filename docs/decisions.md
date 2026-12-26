@@ -179,3 +179,25 @@ independent signals. Keep entries short, because they are found by plain-text se
 - **Scope:** `dashboard/galaxy_graph.py`
 - **Evidence:** this change
 - **Status:** active
+
+## 2026-12-25 — Burst where a session started sub-agents
+
+- **Decision:** A flight counts the sub-agents started at each delegating stop. Each belongs to the
+  session's last assistant message at or before its start, by time and then id, that calls
+  `delegate_task`, compaction copies removed. It counts at the first `delegate_task` result after that
+  message that carries one of the message's own call ids; where the message or the database records
+  none, at the first `delegate_task` result after it. For a session closed by compaction, only children
+  whose `_delegate_from` marker names it count, so its continuation does not; a real child with a
+  missing or wrong marker is left out too. Without an `end_reason` column, children are not filtered
+  by continuation status, so a continuation can be counted. The counts travel with flights, with no
+  flag of their own. A burst draws at most 24 sparks; the number shown is not capped.
+- **Why:** The results of background work come before or long after the sub-agent starts, so their
+  times put many in the wrong place, and results of several calls can come back in another order than
+  the calls. Requiring a result after the message covers models that give every call the same id.
+  Every delegating message of the session is read: id order is not time order, so no id says where to
+  stop. A count only means something at a stop of a flight, and whoever publishes tool paths decides
+  both at once. More sparks would cover the neighbouring stars without saying more; the number is what
+  has to be exact.
+- **Scope:** `dashboard/galaxy_graph.py`, `dashboard/dist/index.js`, public exports
+- **Evidence:** this change
+- **Status:** active
