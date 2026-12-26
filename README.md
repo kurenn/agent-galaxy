@@ -152,10 +152,15 @@ for example "3 sub-agents", with the full number when there are more than 24. A 
 the session's last `delegate_task` call made at or before its start, and counts at that call's own
 result, matched by its call id; where the call or the database records no id, at the first
 `delegate_task` result after the call. Calls made in one message count together, at the first of
-their results. A session continued by compaction is not counted as a sub-agent. A sub-agent is left
-out if there is no such call or result, if that result is beyond the flight's limits above, or if the
-database does not record which session started it. Hiding `delegate_task` or the `subagent` channel
-with `--hide` removes every burst. With reduced motion there are no sparks, only the number.
+their results. A sub-agent is left out if there is no such call or result, if that result is beyond
+the flight's limits above, or if the database does not record which session started it. Hiding
+`delegate_task` or the `subagent` channel with `--hide` removes every burst. With reduced motion
+there are no sparks, only the number.
+
+When compaction closes a session and continues it in a new one, the new one is not counted as a
+sub-agent: for a session closed that way, only sub-agents that Hermes marked as started by it count,
+so one without that mark, or with a wrong one, is left out. A database that does not record why
+sessions ended cannot tell them apart, and there such a continuation can still be counted.
 
 ![Red sparks flying out from the delegate_task star](docs/supernova.jpg)
 
