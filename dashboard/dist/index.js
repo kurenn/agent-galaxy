@@ -265,8 +265,37 @@
       z: az + (bz - az) * u };
   }
 
+  // ---- supernova -----------------------------------------------------------
+
+  const MAX_SPARKS = 24, SPARK_SECONDS = 1.2;
+  const SPARK_COLORS = ["#ff5a4d", "#ffb3a8"];  // red: no star group or dust uses it
+
+  // Stop index to sub-agents started there. A graph.json can hold anything: keep what can be shown.
+  function burstCounts(bursts, stops) {
+    const counts = new Map();
+    (Array.isArray(bursts) ? bursts : []).forEach(function (burst) {
+      const [stop, count] = Array.isArray(burst) ? burst : [];
+      if (Number.isInteger(stop) && stops[stop] === "tool:delegate_task" && Number.isSafeInteger(count) && count > 0
+          && !counts.has(stop)) counts.set(stop, count);
+    });
+    return counts;
+  }
+
+  // Spark *i* of *n*, *age* seconds into its burst: its offset from the star, size and opacity.
+  function spark(i, n, age) {
+    const t = Math.min(1, Math.max(0, age / SPARK_SECONDS));
+    // Even directions over a sphere; a lone spark goes up, where the camera cannot hide it behind its star.
+    const y = n === 1 ? 1 : 1 - (2 * i + 1) / n, r = Math.sqrt(1 - y * y), a = i * Math.PI * (3 - Math.sqrt(5));
+    const reach = 65 * (1 - Math.pow(1 - t, 3));
+    // Fading in too: all sparks start at one point, where their sum would flash.
+    return { x: reach * r * Math.cos(a), y: reach * y, z: reach * r * Math.sin(a), size: 28 - 17 * t,
+      opacity: Math.min(1, t * 6) * (1 - t * t) };
+  }
+
+  // ---- comet ---------------------------------------------------------------
+
   // Returns the effect cleanup; the texture belongs to the scene, not the comet.
-  function flyComet(scene, THREE, tex, stars, motion, onStop, onEnd) {
+  function flyComet(scene, THREE, tex, stars, bursts, motion, onStop, onEnd) {
     const lights = Array.from({ length: 13 }, (_, i) => {
       const light = glow(THREE, tex, "#ffffff", i ? 24 - (i - 1) * (16 / 11) : 34,
         i ? 0.6 - (i - 1) * (0.55 / 11) : 1);
@@ -276,7 +305,31 @@
       scene.add(light);
       return light;
     });
-    let frame, last = null, at = 0, previous = -1, closed = false;
+    let frame, last = null, at = 0, previous = -1, closed = false, live = [];
+    function burst(stop) {
+      const sparks = Array.from({ length: Math.min(MAX_SPARKS, bursts.get(stop)) }, (_, i) => {
+        const s = glow(THREE, tex, SPARK_COLORS[i % SPARK_COLORS.length], 1, 0);
+        s.raycast = function () {};
+        s.frustumCulled = false;
+        scene.add(s);
+        return s;
+      });
+      return { stop, sparks };
+    }
+    function drop(sprite) { scene.remove(sprite); sprite.material.dispose(); }
+    // Moves a burst with its star; false once it is over. Its age comes from the comet, so stops passed
+    // in one slow frame burst as far apart as they were flown.
+    function burn({ stop, sparks }, step) {
+      const age = (at - stop) * step / 1000, star = stars[stop];
+      if (age >= SPARK_SECONDS) return false;
+      sparks.forEach(function (s, i) {
+        const p = spark(i, sparks.length, age);
+        s.position.set((star.x || 0) + p.x, (star.y || 0) + p.y, (star.z || 0) + p.z);
+        s.scale.set(p.size, p.size, 1);
+        s.material.opacity = p.opacity;
+      });
+      return true;
+    }
     function tick(now) {
       if (closed) return;
       const reduced = motion.matches;
@@ -284,8 +337,17 @@
       if (last != null) at += Math.min(1000, Math.max(0, now - last)) / step;
       last = now;
       const index = Math.min(stars.length - 1, Math.floor(at));
-      if (index !== previous) { previous = index; onStop(index); }
-      if (at >= stars.length) { onEnd(); return; }
+      if (index !== previous) {
+        for (let stop = previous + 1; !reduced && stop <= index; stop++) if (bursts.has(stop)) live.push(burst(stop));
+        previous = index;
+        onStop(index);
+      }
+      live = live.filter(function (b) {
+        const burning = !reduced && burn(b, step);
+        if (!burning) b.sparks.forEach(drop);
+        return burning;
+      });
+      if (at >= stars.length && !live.length) { onEnd(); return; }
       lights.forEach(function (light, i) {
         light.visible = !reduced || i === 0;
         const pos = cometPosition(stars, reduced ? index : at - i * 0.06);
@@ -297,7 +359,9 @@
     return function () {
       closed = true;
       cancelAnimationFrame(frame);
-      lights.forEach(function (light) { scene.remove(light); light.material.dispose(); });
+      lights.forEach(drop);
+      live.forEach((b) => b.sparks.forEach(drop));
+      live = [];
     };
   }
 
@@ -606,13 +670,15 @@
       f && typeof f.channel === "string" && starsById.has("channel:" + f.channel) && Array.isArray(f.stops)
       && f.stops.length >= 2 && f.stops.every((id) => typeof id === "string" && starsById.has(id) && starsById.get(id).group === "tool"));
     const flight = flightIndex === "" ? null : flights[Number(flightIndex)];
+    const bursts = flight ? burstCounts(flight.bursts, flight.stops) : new Map();
+    const subagents = bursts.get(flightStop);
     useEffect(function () { setFlightIndex(""); }, [data]);
     useEffect(function () {
       const g = fg.current, sp = space.current;
       if (!flight || !g || !sp || hidden.tool) return;
       const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
       setFlightStop(0);
-      return flyComet(g.scene(), sp.THREE, sp.tex, flight.stops.map((id) => starsById.get(id)), motion,
+      return flyComet(g.scene(), sp.THREE, sp.tex, flight.stops.map((id) => starsById.get(id)), bursts, motion,
         setFlightStop, () => setFlightIndex(""));
     }, [data, flightIndex, sceneReady, hidden.tool]);
 
@@ -660,7 +726,8 @@
               return h("option", { key: x.i, value: String(x.i), style: fill ? { color: "CanvasText", background: "Canvas" } : { color: "#000" } }, text);
             })))),
         flight && h("span", { className: "text-muted-foreground" }, (starsById.get(flight.stops[flightStop]) || {}).label, " · ",
-          flightStop + 1, flight.cut ? " of the first " + flight.stops.length : " of " + flight.stops.length)),
+          flightStop + 1, flight.cut ? " of the first " + flight.stops.length : " of " + flight.stops.length,
+          subagents ? " · " + fmt(subagents) + (subagents === 1 ? " sub-agent" : " sub-agents") : "")),
       error && h("p", { className: "text-xs text-destructive" }, error),
       !data && !error && h("p", { className: "text-xs text-muted-foreground" }, "Mapping the galaxy…"),
       h("div", { style: fill ? { position: "relative", flex: 1, minHeight: 320 } : { position: "relative" } },

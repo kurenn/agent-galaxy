@@ -91070,7 +91070,29 @@ function loadLib() {
       z: az + (bz - az) * u2
     };
   }
-  function flyComet(scene, THREE, tex, stars, motion, onStop, onEnd) {
+  const MAX_SPARKS = 24, SPARK_SECONDS = 1.2;
+  const SPARK_COLORS = ["#ff5a4d", "#ffb3a8"];
+  function burstCounts(bursts, stops) {
+    const counts = /* @__PURE__ */ new Map();
+    (Array.isArray(bursts) ? bursts : []).forEach(function(burst) {
+      const [stop, count] = Array.isArray(burst) ? burst : [];
+      if (Number.isInteger(stop) && stops[stop] === "tool:delegate_task" && Number.isSafeInteger(count) && count > 0 && !counts.has(stop)) counts.set(stop, count);
+    });
+    return counts;
+  }
+  function spark(i2, n2, age) {
+    const t4 = Math.min(1, Math.max(0, age / SPARK_SECONDS));
+    const y2 = n2 === 1 ? 1 : 1 - (2 * i2 + 1) / n2, r2 = Math.sqrt(1 - y2 * y2), a3 = i2 * Math.PI * (3 - Math.sqrt(5));
+    const reach = 65 * (1 - Math.pow(1 - t4, 3));
+    return {
+      x: reach * r2 * Math.cos(a3),
+      y: reach * y2,
+      z: reach * r2 * Math.sin(a3),
+      size: 28 - 17 * t4,
+      opacity: Math.min(1, t4 * 6) * (1 - t4 * t4)
+    };
+  }
+  function flyComet(scene, THREE, tex, stars, bursts, motion, onStop, onEnd) {
     const lights = Array.from({ length: 13 }, (_2, i2) => {
       const light = glow(
         THREE,
@@ -91086,7 +91108,33 @@ function loadLib() {
       scene.add(light);
       return light;
     });
-    let frame2, last = null, at = 0, previous = -1, closed = false;
+    let frame2, last = null, at = 0, previous = -1, closed = false, live = [];
+    function burst(stop) {
+      const sparks = Array.from({ length: Math.min(MAX_SPARKS, bursts.get(stop)) }, (_2, i2) => {
+        const s2 = glow(THREE, tex, SPARK_COLORS[i2 % SPARK_COLORS.length], 1, 0);
+        s2.raycast = function() {
+        };
+        s2.frustumCulled = false;
+        scene.add(s2);
+        return s2;
+      });
+      return { stop, sparks };
+    }
+    function drop(sprite) {
+      scene.remove(sprite);
+      sprite.material.dispose();
+    }
+    function burn({ stop, sparks }, step2) {
+      const age = (at - stop) * step2 / 1e3, star = stars[stop];
+      if (age >= SPARK_SECONDS) return false;
+      sparks.forEach(function(s2, i2) {
+        const p2 = spark(i2, sparks.length, age);
+        s2.position.set((star.x || 0) + p2.x, (star.y || 0) + p2.y, (star.z || 0) + p2.z);
+        s2.scale.set(p2.size, p2.size, 1);
+        s2.material.opacity = p2.opacity;
+      });
+      return true;
+    }
     function tick(now4) {
       if (closed) return;
       const reduced = motion.matches;
@@ -91095,10 +91143,16 @@ function loadLib() {
       last = now4;
       const index6 = Math.min(stars.length - 1, Math.floor(at));
       if (index6 !== previous) {
+        for (let stop = previous + 1; !reduced && stop <= index6; stop++) if (bursts.has(stop)) live.push(burst(stop));
         previous = index6;
         onStop(index6);
       }
-      if (at >= stars.length) {
+      live = live.filter(function(b2) {
+        const burning = !reduced && burn(b2, step2);
+        if (!burning) b2.sparks.forEach(drop);
+        return burning;
+      });
+      if (at >= stars.length && !live.length) {
         onEnd();
         return;
       }
@@ -91113,10 +91167,9 @@ function loadLib() {
     return function() {
       closed = true;
       cancelAnimationFrame(frame2);
-      lights.forEach(function(light) {
-        scene.remove(light);
-        light.material.dispose();
-      });
+      lights.forEach(drop);
+      live.forEach((b2) => b2.sparks.forEach(drop));
+      live = [];
     };
   }
   const nodeShown = (hid, until) => (n2) => !hid[n2.group] && (n2.born == null || n2.born < until);
@@ -91385,6 +91438,8 @@ function loadLib() {
     const starsById = new Map((data ? data.nodes : []).map((n2) => [n2.id, n2]));
     const flights = (data && Array.isArray(data.flights) ? data.flights : []).filter((f2) => f2 && typeof f2.channel === "string" && starsById.has("channel:" + f2.channel) && Array.isArray(f2.stops) && f2.stops.length >= 2 && f2.stops.every((id) => typeof id === "string" && starsById.has(id) && starsById.get(id).group === "tool"));
     const flight = flightIndex === "" ? null : flights[Number(flightIndex)];
+    const bursts = flight ? burstCounts(flight.bursts, flight.stops) : /* @__PURE__ */ new Map();
+    const subagents = bursts.get(flightStop);
     useEffect3(function() {
       setFlightIndex("");
     }, [data]);
@@ -91398,6 +91453,7 @@ function loadLib() {
         sp.THREE,
         sp.tex,
         flight.stops.map((id) => starsById.get(id)),
+        bursts,
         motion,
         setFlightStop,
         () => setFlightIndex("")
@@ -91503,7 +91559,8 @@ function loadLib() {
           (starsById.get(flight.stops[flightStop]) || {}).label,
           " · ",
           flightStop + 1,
-          flight.cut ? " of the first " + flight.stops.length : " of " + flight.stops.length
+          flight.cut ? " of the first " + flight.stops.length : " of " + flight.stops.length,
+          subagents ? " · " + fmt(subagents) + (subagents === 1 ? " sub-agent" : " sub-agents") : ""
         )
       ),
       error2 && h3("p", { className: "text-xs text-destructive" }, error2),
