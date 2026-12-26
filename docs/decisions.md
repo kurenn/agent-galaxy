@@ -91,10 +91,13 @@ independent signals. Keep entries short, because they are found by plain-text se
 ## 2026-11-10 — Links to a star exist only on exported sites
 
 - **Decision:** Clicking a star writes its id to the URL hash only when the page sets
-  `deepLinks`, which only `standalone/index.html` does.
-- **Why:** The dashboard routes its own URLs.
+  `deepLinks`, which only `standalone/index.html` does. A star with `detail.path` (a project in a
+  private export) is never written; the click clears the hash. Opening an old link still works.
+- **Why:** The dashboard routes its own URLs. A private project's id is its full folder path, which
+  a shared link would reveal.
 - **Scope:** `dashboard/dist/index.js`, `standalone/index.html`
-- **Evidence:** commit e8c161f; comment beside `deepLinks` in `standalone/index.html`
+- **Evidence:** commit e8c161f; comment beside `deepLinks` in `standalone/index.html`; the review on
+  NousResearch/hermes-agent#176082
 - **Status:** active
 
 ## 2026-12-24 — Bundle the Webapp and Desktop tab from the same component
@@ -109,4 +112,15 @@ independent signals. Keep entries short, because they are found by plain-text se
   build step.
 - **Scope:** `desktop/`, `desktop-src/`, the HOST block in `dashboard/dist/index.js`
 - **Evidence:** this change; issue #1; the "desktop surface" check of `hermes plugins validate`
+- **Status:** active
+
+## 2026-12-25 — One star per folder, and only days in public exports
+
+- **Decision:** Projects are keyed by the normalized folder: `posixpath.normpath` for POSIX paths
+  (case counts), `ntpath` normpath and normcase for drive-letter and `\\server\share` paths. Public
+  builds round every `born` down to the start of its UTC day, so Replay's cutoff is exclusive.
+- **Why:** Spellings of one folder became separate stars, and public exports carried the exact
+  second each star was first seen, while Replay only needs the day.
+- **Scope:** `build()` in `dashboard/galaxy_graph.py`, `nodeShown` in `dashboard/dist/index.js`
+- **Evidence:** this change; the review on NousResearch/hermes-agent#176082
 - **Status:** active

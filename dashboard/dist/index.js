@@ -233,8 +233,9 @@
   // ---- component -----------------------------------------------------------
 
   // Only action flow and shared-memory links are drawn; hub/member links just shape the layout.
-  // *until* is the replay's cutoff (unix seconds): stars first seen after it are not born yet.
-  const nodeShown = (hid, until) => (n) => !hid[n.group] && !(n.born > until);
+  // *until* is the replay's cutoff (unix seconds): stars first seen at it or later are not born yet. It is
+  // exclusive because public builds round born down to midnight UTC, which is where a day's cutoff falls.
+  const nodeShown = (hid, until) => (n) => !hid[n.group] && !(n.born >= until);
   const linkShown = (hid, until) => (l) => l.kind in LINK_COLORS
     && nodeShown(hid, until)(l.source) && nodeShown(hid, until)(l.target);
   const DAY = 86400;
@@ -409,8 +410,10 @@
           .linkDirectionalParticleWidth(1.6)
           .onNodeClick(function (n) {
             focus(n);
-            // On an exported site the star goes in the URL, so the view can be shared.
-            if (SDK.deepLinks) history.replaceState(null, "", "#" + encodeURI(n.id));
+            // On an exported site the star goes in the URL, so the view can be shared. A star with a full path
+            // (private builds only) has it in its id, so it clears the last star's link instead.
+            if (SDK.deepLinks) history.replaceState(null, "", n.detail && n.detail.path
+              ? location.href.split("#")[0] : "#" + encodeURI(n.id));
           })
           .onEngineTick(function () {
             if (linked === null) return; // first frame, after warmup: fly to the star the URL names, if any
