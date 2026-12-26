@@ -109,9 +109,9 @@ can look brighter than their real age, in Replay too.
 The glow around the core runs through the agent's day every 12 seconds, midnight to midnight: small
 and faint at quiet hours, largest and brightest at the busiest. It counts all messages in the whole
 history by the local time of the machine that builds the graph, so a server or container set to UTC
-shows UTC. Clicking the core names the busiest hour. If your system asks for reduced motion, the glow
-keeps one size and brightness. A public export has neither the pulse nor the busiest hour unless it
-was made with `--active-hours`.
+shows UTC. Clicking the core names the busiest hour (the first after midnight if several tie). If your
+system asks for reduced motion, the glow keeps one size and brightness. A public export has neither
+the pulse nor the busiest hour unless it was made with `--active-hours`.
 
 ![The core's glow at a quiet hour and at the busiest hour](docs/pulse.jpg)
 

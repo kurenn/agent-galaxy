@@ -103,7 +103,8 @@ def _by_hour(state, now):
             "where typeof(timestamp) in ('integer','real') and timestamp between 0 and ? group by 1", (now,)):
         counts[time.localtime(quarter * 900).tm_hour] += c
     peak = max(counts)
-    return [round(100 * c / peak) for c in counts] if peak else None
+    # 100 is the busiest hour's alone: rounding must not tie a quieter one with it, as the panel names the first.
+    return [100 if c == peak else min(99, round(100 * c / peak)) for c in counts] if peak else None
 
 
 # `views`: one row per skill_view call, skill NULL unless it is readable text. History holds truncated
@@ -644,4 +645,10 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
         assert build(d, active_hours=True)["hours"] == expected
         assert "hours" not in build(d, public=True), "activity hours leaked"
         assert build(d, public=True, active_hours=True)["hours"] == expected
+        sdb = sqlite3.connect(Path(d) / "state.db")
+        sdb.execute("delete from messages")
+        sdb.commit(); sdb.close()
+        add([at(1, 1, 0)] * 200 + [at(1, 2, 0)] * 201 + [at(1, 3, 0)])  # 200/201 rounds to 100
+        hours = build(d)["hours"]
+        assert hours[1:3] == [99, 100] and hours.count(100) == 1, hours
     print("galaxy_graph: ok")
