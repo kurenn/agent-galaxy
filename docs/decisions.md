@@ -140,3 +140,15 @@ independent signals. Keep entries short, because they are found by plain-text se
 - **Scope:** `dashboard/galaxy_graph.py`, `dashboard/dist/index.js`, public exports
 - **Evidence:** this change
 - **Status:** active
+
+## 2026-12-25 — Pulse the core with activity by local hour
+
+- **Decision:** The core's halo follows messages per hour of the day, in the local time of the
+  machine that builds the graph. Public builds leave `hours` out unless asked (`--active-hours`).
+  With reduced motion the halo stands still.
+- **Why:** Activity by hour shows when someone works and sleeps, so publishing it is a choice. UTC
+  hours would not read as the agent's day. A glow that keeps swelling is the motion that setting
+  asks pages to drop.
+- **Scope:** `dashboard/galaxy_graph.py`, `export.py`, `dashboard/dist/index.js`, public exports
+- **Evidence:** this change
+- **Status:** active

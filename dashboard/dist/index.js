@@ -230,6 +230,31 @@
     try { const v = localStorage.getItem(SHAPE_KEY); return v in SHAPES ? v : DEFAULT_SHAPE; } catch (e) { return DEFAULT_SHAPE; }
   }
 
+  // ---- core pulse ----------------------------------------------------------
+
+  const PULSE_SECONDS = 12; // one day around the core
+  const validHours = (hours) => Array.isArray(hours) && hours.length === 24 && hours.every(Number.isFinite);
+
+  // 0 (quiet) to 1 (busiest) at *seconds*, easing from each hour to the next; null without valid hours.
+  function pulseLevel(hours, seconds) {
+    if (!validHours(hours)) return null;
+    const at = (seconds * 24 / PULSE_SECONDS) % 24, i = Math.floor(at);
+    const level = (n) => Math.min(100, Math.max(0, hours[n % 24])) / 100;
+    return level(i) + (level(i + 1) - level(i)) * (1 - Math.cos(Math.PI * (at - i))) / 2;
+  }
+
+  // The renderer calls this before each frame it draws the halo in, so there is no loop to stop.
+  // *still* is a live media query: its `matches` follows the setting while the page is open.
+  function pulse(halo, hours, still) {
+    const size = halo.scale.x, opacity = halo.material.opacity;
+    halo.onBeforeRender = function () {
+      const level = still.matches ? null : pulseLevel(hours, performance.now() / 1000);
+      const k = level == null ? 1 : 0.75 + 0.5 * level;
+      halo.scale.set(size * k, size * k, 1);
+      halo.material.opacity = level == null ? opacity : 0.2 + 0.4 * level;
+    };
+  }
+
   // ---- component -----------------------------------------------------------
 
   // Only action flow and shared-memory links are drawn; hub/member links just shape the layout.
@@ -257,7 +282,7 @@
     ? { className: classes, style: { color: "#9aa0b4" } }
     : { className: (classes + " text-muted-foreground").trim() };
 
-  function Detail({ node }) {
+  function Detail({ node, hours }) {
     if (!node) {
       return h("p", muted("text-xs"),
         "Click a star to inspect it. Drag to orbit, scroll to zoom.");
@@ -268,6 +293,10 @@
       ["sessions", "messages", "tool_calls", "facts"].forEach(function (k) {
         rows.push(h("div", { key: k }, k.replace("_", " "), ": ", h("b", null, fmt(d[k]))));
       });
+      if (validHours(hours)) {
+        const peak = String(hours.indexOf(Math.max.apply(null, hours))).padStart(2, "0");
+        rows.push(h("div", { key: "peak" }, "busiest around " + peak + ":00 (agent's local time)"));
+      }
     }
     if (idleText(node)) rows.push(h("div", { key: "idle" }, idleText(node)));
     if (d.path) rows.push(h("div", { key: "p" }, d.path));
@@ -358,6 +387,7 @@
           degree[l.target] = (degree[l.target] || 0) + 1;
         });
         const tex = glowTexture(THREE);
+        const still = window.matchMedia("(prefers-reduced-motion: reduce)");
         const dust = galaxyDust(THREE, tex, shapeRef.current);
         const flatten = flattenForce(SHAPES[shapeRef.current].flat);
         space.current = { THREE: THREE, tex: tex, dust: dust, flatten: flatten, stars: new Map() };
@@ -390,6 +420,7 @@
               o.add(glow(THREE, tex, "#ffffff", 46));
               const halo = glow(THREE, tex, "#ffc46b", 190, 0.45);
               halo.raycast = function () {};
+              pulse(halo, data.hours, still);
               o.add(halo);
               const l = label(THREE, n.label, "#ffc46b");
               l.position.y = 40;
@@ -562,7 +593,7 @@
           style: { position: "absolute", top: 12, right: 12, width: "min(300px, 60%)", maxHeight: "70%", overflowY: "auto",
             background: "rgba(5,6,15,0.82)", color: "#e6e6f0", padding: 12, borderRadius: 8,
             border: "1px solid rgba(255,255,255,0.12)" },
-        }, h(Detail, { node: selected }))));
+        }, h(Detail, { node: selected, hours: data && data.hours }))));
   }
 
   register(Galaxy);

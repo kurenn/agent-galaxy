@@ -64,12 +64,17 @@ Upload `galaxy-site/` to any static host. It must be served over HTTP(S) — the
 **What a public export contains:** tool, skill, project, channel and memory-entity *names*
 (entity names capped at 48 characters), and all counts. It leaves out memory fact text and
 full project paths, and cuts a path inside a memory name to its last folder or file name.
+It also leaves out activity by hour unless you add `--active-hours`, which makes the core pulse
+there too. That puts `hours` in `graph.json`: for each hour of the day, its messages over the whole
+history as a percentage of the busiest hour's. It reveals when the agent is busy, and so can show
+when someone works and sleeps.
 It also includes the day (not the time) each star was first seen, which Replay uses, and the time
 the export was built (`built_at` in `graph.json`). For each tool and skill it also says roughly
 how long it has been unused: under 14 days, or at least 14, 30 or 60.
 
-`--private` adds the fact text, full paths, exact first-seen times and exact numbers of unused days
-(memory names stay capped at 48 characters); only use it for a page behind your own auth.
+`--private` adds the fact text, full paths, exact first-seen times, exact numbers of unused days
+and activity by hour (memory names stay capped at 48 characters); only use it for a page behind
+your own auth.
 
 Read `graph.json` before publishing it — entity names come from your agent's memory and can
 name people or clients. `--min-facts 2` keeps only entities with at least two facts, which
@@ -100,6 +105,15 @@ A public export has only rough ages (0, 14, 30 or 60 days), so its stars start t
 can look brighter than their real age, in Replay too.
 
 ![The same galaxy 40 days earlier and today: unused tools and skills have dimmed](docs/fading.jpg)
+
+The glow around the core runs through the agent's day every 12 seconds, midnight to midnight: small
+and faint at quiet hours, largest and brightest at the busiest. It counts all messages in the whole
+history by the local time of the machine that builds the graph, so a server or container set to UTC
+shows UTC. Clicking the core names the busiest hour (the first after midnight if several tie). If your
+system asks for reduced motion, the glow keeps one size and brightness. A public export has neither
+the pulse nor the busiest hour unless it was made with `--active-hours`.
+
+![The core's glow at a quiet hour and at the busiest hour](docs/pulse.jpg)
 
 Animated links: tool → next tool (top 150 sequences), project → its top 6 tools and skills,
 channel → project. Static links: memory entities that share a fact, and entities whose name
