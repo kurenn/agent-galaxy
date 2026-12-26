@@ -94,6 +94,18 @@ def _ro(home, name):
     return db
 
 
+def _by_hour(state, now):
+    """Messages in each local hour of the day as a percentage of the busiest, or None without a time."""
+    counts = [0] * 24
+    # By quarter hour, which every current time zone offset and clock change is a multiple of.
+    for quarter, c in state.execute(
+            "select cast(timestamp / 900 as integer), count(*) from messages "
+            "where typeof(timestamp) in ('integer','real') and timestamp between 0 and ? group by 1", (now,)):
+        counts[time.localtime(quarter * 900).tm_hour] += c
+    peak = max(counts)
+    return [round(100 * c / peak) for c in counts] if peak else None
+
+
 # `views`: one row per skill_view call, skill NULL unless it is readable text. History holds truncated
 # JSON, and SQLite may run AND terms in any order, so every parse is guarded by CASE. `limit -1` keeps
 # `calls` from being inlined into `views`, which would extract each call's arguments three times.
@@ -107,12 +119,14 @@ _SKILL_VIEWS = (
     "case when json_type(args, '$.name') = 'text' then json_extract(args, '$.name') end end skill from calls) ")
 
 
-def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), unmatched=None):
+def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), unmatched=None, active_hours=False):
     """The graph for the Hermes home at *home*. *public* drops memory fact text and full
     project paths, for pages published outside the authenticated dashboard. *memory=False*
     leaves memory out entirely: entity names can name people and clients. *min_facts* skips
     memory entities with fewer facts (mostly noise). *hide* drops stars by name, any kind; the
-    names that matched nothing are appended to the list *unmatched*, never to the graph."""
+    names that matched nothing are appended to the list *unmatched*, never to the graph.
+    Activity by hour shows when someone works and sleeps: a public graph has it only with
+    *active_hours*, a private one always."""
     now = time.time()
     nodes, links = [], []
     hidden = {h.strip().casefold(): h.strip() for h in hide if h.strip()}
@@ -134,12 +148,15 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
         links.append({"source": a, "target": b, "kind": kind, "count": count})
 
     stats = {}
+    hours = None
     project_by_name = {}
     state = _ro(home, "state.db")
     if state:
         with state:
             stats["sessions"] = state.execute("select count(*) from sessions").fetchone()[0]
             stats["messages"] = state.execute("select count(*) from messages").fetchone()[0]
+            if active_hours or not public:
+                hours = _by_hour(state, now)
 
             tools = state.execute(
                 "select tool_name, count(*), min(timestamp), " + _LAST_USE + " from messages where role='tool' and tool_name is not null "
@@ -275,7 +292,7 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
             l["source"], l["target"] = rename.get(l["source"], l["source"]), rename.get(l["target"], l["target"])
     ids = {n["id"] for n in nodes}
     links = [l for l in links if l["source"] in ids and l["target"] in ids]  # e.g. a skill outside the top 40
-    return {"nodes": nodes, "links": links, "stats": stats, "built_at": now}
+    return {"nodes": nodes, "links": links, "stats": stats, "built_at": now, **({"hours": hours} if hours else {})}
 
 
 if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
@@ -317,6 +334,7 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
         g = build(d, public=True)
         assert not any("/" in str(v) for n in g["nodes"] for v in (n["id"], n["label"], *n["detail"].values())), "path leaked"
         assert not any("/" in l["source"] + l["target"] for l in g["links"]), "path leaked in a link"
+        assert "hours" not in g and "hours" in build(d), "activity hours leaked"
         assert all(n["idle"] is None for n in g["nodes"] if n["group"] not in ("tool", "skill"))
         assert {n["id"]: n["born"] for n in g["nodes"]}["tool:write"] == 0  # public: the day only
         assert {n["id"]: n["born"] for n in build(d)["nodes"]}["tool:write"] == 9
@@ -594,4 +612,36 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
                     assert idle[f"{group}:{name}"] is None
             assert all(n["idle"] is None for n in g["nodes"] if n["group"] not in ("tool", "skill"))
             assert not public or all(n["idle"] is None or n["idle"] in (0, 14, 30, 60) for n in g["nodes"])
+
+    with tempfile.TemporaryDirectory() as d:  # activity by hour, on the local clock of any time zone
+        def at(month, hour, minute):  # month 1 and 7: with and without daylight saving, where there is one
+            return time.mktime((2025, month, 15, hour, minute, 0, 0, 0, -1))
+
+        def add(times):
+            sdb = sqlite3.connect(Path(d) / "state.db")
+            sdb.executemany("insert into messages values (null,'s','user',null,null,?)", [(t,) for t in times])
+            sdb.commit(); sdb.close()
+
+        sdb = sqlite3.connect(Path(d) / "state.db")
+        sdb.executescript("create table sessions(id, source, cwd, started_at, tool_call_count);"
+                          "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp);")
+        sdb.close()
+        assert "hours" not in build(d), "an empty history"
+        bad = ["bad", "1700000000", b"1700000000", float("inf"), float("-inf"), -1, -1e300, time.time() + 86400, None]
+        add(bad)
+        for public in (True, False):
+            assert "hours" not in build(d, public=public, active_hours=True), "no usable time"
+        add([0])  # the first usable time
+        assert build(d)["hours"] == [100 * (h == time.localtime(0).tm_hour) for h in range(24)]
+        sdb = sqlite3.connect(Path(d) / "state.db")
+        sdb.execute("delete from messages where timestamp = 0")
+        sdb.commit(); sdb.close()
+        add([at(1, 9, 30), at(7, 9, 30), at(1, 9, 0), int(at(7, 9, 59)), at(1, 14, 14), at(7, 14, 31),
+             at(1, 14, 46), at(1, 23, 59), at(7, 23, 45), at(7, 0, 0)])
+        expected = [0] * 24
+        expected[0], expected[9], expected[14], expected[23] = 25, 100, 75, 50
+        assert build(d)["hours"] == expected, build(d)["hours"]
+        assert build(d, active_hours=True)["hours"] == expected
+        assert "hours" not in build(d, public=True), "activity hours leaked"
+        assert build(d, public=True, active_hours=True)["hours"] == expected
     print("galaxy_graph: ok")

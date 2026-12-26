@@ -6,12 +6,13 @@
 Writes index.html, index.js, three.core.min.js and graph.json to --out. Serve that
 directory over HTTP (the page fetches graph.json, which file:// blocks).
 
-The export is public by default: memory fact text and full project paths are left
-out. Tool, skill, project, channel and memory-entity *names* and all counts are
-included. Entity names can name people and clients: --min-facts N keeps only entities
-with at least N facts (which also drops most noise), --hide "a,b" drops stars by name
-(any kind) and warns about names it did not find, and --no-memory leaves memory out entirely.
---private keeps fact text and paths, for a page behind your own auth.
+The export is public by default: memory fact text, full project paths and activity by
+hour are left out (--active-hours puts the last back, so the core pulses). Tool, skill,
+project, channel and memory-entity *names* and all counts are included. Entity names can
+name people and clients: --min-facts N keeps only entities with at least N facts (which
+also drops most noise), --hide "a,b" drops stars by name (any kind) and warns about names
+it did not find, and --no-memory leaves memory out entirely.
+--private keeps fact text, paths and activity by hour, for a page behind your own auth.
 Standard library only; reads the Hermes databases read-only and never writes them.
 """
 import argparse
@@ -34,6 +35,7 @@ def main():
     p.add_argument("--name", default="Hermes", help="agent name shown at the galaxy's core")
     p.add_argument("--out", default="galaxy-site", help="output directory (default: galaxy-site)")
     p.add_argument("--private", action="store_true", help="also include memory fact text and full project paths")
+    p.add_argument("--active-hours", action="store_true", help="also include activity by hour, so the core pulses (--private has it already)")
     p.add_argument("--no-memory", action="store_true", help="leave memory out entirely (entity names can name people)")
     p.add_argument("--min-facts", type=int, default=1, metavar="N", help="only memory entities with at least N facts (default 1)")
     p.add_argument("--hide", default="", metavar="NAMES", help="comma-separated star names to leave out, any kind")
@@ -47,7 +49,8 @@ def main():
         sys.exit("export.py: --private and --no-memory contradict each other; pick one")
     unmatched = []
     graph = galaxy_graph.build(home, a.name, public=not a.private, memory=not a.no_memory,
-                               min_facts=a.min_facts, hide=a.hide.split(","), unmatched=unmatched)
+                               min_facts=a.min_facts, hide=a.hide.split(","), unmatched=unmatched,
+                               active_hours=a.active_hours)
     if unmatched:
         print(f"export.py: warning: --hide found no star it can leave out for: {', '.join(map(repr, unmatched))}",
               file=sys.stderr)
