@@ -64,8 +64,12 @@ Upload `galaxy-site/` to any static host. It must be served over HTTP(S) — the
 **What a public export contains:** tool, skill, project, channel and memory-entity *names*
 (entity names capped at 48 characters), and all counts. It leaves out memory fact text and
 full project paths, and cuts a path inside a memory name to its last folder or file name.
-`--private` puts all of that back (memory names stay capped at 48 characters); only use it for a
-page behind your own auth.
+It also includes the day (not the time) each star was first seen, which Replay uses, and the time
+the export was built (`built_at` in `graph.json`).
+
+`--private` adds the fact text, full paths and exact first-seen times (memory names stay capped at
+48 characters); only use it for a page behind your own auth.
+
 Read `graph.json` before publishing it — entity names come from your agent's memory and can
 name people or clients. `--min-facts 2` keeps only entities with at least two facts, which
 also drops most of the noise; `--hide "name,other"` leaves out stars by name, of any kind
@@ -100,7 +104,8 @@ the current view as a PNG.
 
 On an exported site, clicking a star puts it in the URL, so a link like
 `https://your-site/#skill:github-pr-workflow` opens with that star in view. Projects are keyed
-by folder name in a public export (`#project:my-app`), never by path.
+by folder name in a public export (`#project:my-app`), never by path. In a private export, projects
+get no link, because their id is the folder path.
 
 ## How it works
 

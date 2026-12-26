@@ -91042,7 +91042,7 @@ function loadLib() {
       return DEFAULT_SHAPE;
     }
   }
-  const nodeShown = (hid, until) => (n2) => !hid[n2.group] && !(n2.born > until);
+  const nodeShown = (hid, until) => (n2) => !hid[n2.group] && (n2.born == null || n2.born < until);
   const linkShown = (hid, until) => (l2) => l2.kind in LINK_COLORS && nodeShown(hid, until)(l2.source) && nodeShown(hid, until)(l2.target);
   const DAY = 86400;
   const utcDay = (t4) => new Date(t4 * 1e3).toLocaleDateString(void 0, { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
@@ -91199,7 +91199,7 @@ function loadLib() {
           return o2;
         }).nodeVisibility(nodeShown(hiddenRef.current, untilRef.current)).linkVisibility(linkShown(hiddenRef.current, untilRef.current)).linkColor((l2) => LINK_COLORS[l2.kind]).linkOpacity(0.12).linkWidth(0).linkCurvature(0.25).linkDirectionalParticles((l2) => ANIMATED.has(l2.kind) ? 1 + Math.round(3 * l2.count / maxByKind[l2.kind]) : 0).linkDirectionalParticleColor((l2) => LINK_COLORS[l2.kind]).linkDirectionalParticleSpeed(5e-3).linkDirectionalParticleWidth(1.6).onNodeClick(function(n2) {
           focus(n2);
-          if (SDK.deepLinks) history.replaceState(null, "", "#" + encodeURI(n2.id));
+          if (SDK.deepLinks) history.replaceState(null, "", n2.detail && n2.detail.path ? location.href.split("#")[0] : "#" + encodeURI(n2.id));
         }).onEngineTick(function() {
           if (linked === null) return;
           const n2 = linked && g2.graphData().nodes.find((x2) => x2.id === linked);
