@@ -175,7 +175,6 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
     if state:
         with state:
             columns = {row[1].lower() for row in state.execute("pragma table_info(messages)")}
-            tool_call_column = "tool_call_id" in columns
             state.execute("pragma temp_store=memory")
             state.execute("create temp table tool_messages as select * from " + _unique_messages(columns, "tool"))
             state.execute("create temp table skill_views as " +
@@ -273,6 +272,7 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
             for (src, key), c in runs.items():
                 link(f"channel:{src}", f"project:{key}", "runs-in", c)
             if flights or not public:
+                state.execute("create index temp.tool_session on tool_messages(session_id, id)")
                 columns = {row[1].lower() for row in state.execute("pragma table_info(sessions)")}
                 title_column = "title" if "title" in columns else "null"
                 sessions = state.execute(
@@ -283,21 +283,11 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
                 for sid, src, started, session_title in sessions:
                     stops = []
                     cut = False
-                    seen = set()
-                    count = 0
-                    call_column = "tool_call_id" if tool_call_column else "null"
-                    rows = state.execute(f"select tool_name, {call_column}, timestamp from messages where session_id=? and role='tool' "
-                                         "and tool_name is not null order by id", (sid,))
-                    for tool, call_id, timestamp in rows:
-                        if call_id is not None and call_id != "" and isinstance(timestamp, (int, float)) and math.isfinite(timestamp):
-                            key = (call_id, tool, timestamp)
-                            if key in seen:
-                                continue
-                            seen.add(key)
-                        if count == 2000:
+                    rows = state.execute("select tool_name from tool_messages where session_id=? order by id limit 2001", (sid,))
+                    for index, (tool,) in enumerate(rows):
+                        if index == 2000:
                             cut = True
                             break
-                        count += 1
                         star = f"tool:{tool}"
                         if stops and stops[-1] == star:
                             continue

@@ -103,8 +103,9 @@ titles in a private export.
 | projects (pink) | sessions | session working directories (not `/`, a bare home, or Hermes's own) |
 | channels (orange) | sessions | session sources: cli, cron, subagent, api_server… |
 
-Hermes stores some messages again when it compacts a long session; each counts once here, unless the
-copy was saved with a new time. This also applies to flights and activity by hour.
+Hermes stores some messages again when it compacts a long session in place; each counts once here,
+unless the copy was saved with a new time. Copies carried into a new session
+(`compression.in_place: false`) still count. This also applies to flights and activity by hour.
 
 Tools and skills glow less after seven days without use, reaching their dimmest after 60 days;
 colour and size stay the same. Other stars do not fade. Hovering over or clicking a tool or skill
