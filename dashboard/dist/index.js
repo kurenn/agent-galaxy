@@ -255,6 +255,51 @@
     };
   }
 
+  // A small vertical arc, recomputed from the moving layout on every frame.
+  function cometPosition(stars, at) {
+    const t = Math.max(0, Math.min(stars.length - 1, at));
+    const i = Math.floor(t), u = t - i, a = stars[i], b = stars[Math.min(i + 1, stars.length - 1)];
+    const ax = a.x || 0, ay = a.y || 0, az = a.z || 0;
+    const bx = b.x || 0, by = b.y || 0, bz = b.z || 0;
+    return { x: ax + (bx - ax) * u, y: ay + (by - ay) * u + Math.sin(Math.PI * u) * Math.hypot(bx - ax, by - ay, bz - az) * 0.12,
+      z: az + (bz - az) * u };
+  }
+
+  // Returns the effect cleanup; the texture belongs to the scene, not the comet.
+  function flyComet(scene, THREE, tex, stars, motion, onStop, onEnd) {
+    const lights = Array.from({ length: 13 }, (_, i) => {
+      const light = glow(THREE, tex, "#ffffff", i ? 24 - (i - 1) * (16 / 11) : 34,
+        i ? 0.6 - (i - 1) * (0.55 / 11) : 1);
+      light.raycast = function () {};
+      light.frustumCulled = false;
+      scene.add(light);
+      return light;
+    });
+    let frame, last = null, at = 0, previous = -1, closed = false;
+    function tick(now) {
+      if (closed) return;
+      const reduced = motion.matches;
+      const step = reduced ? 600 : Math.min(600, 40000 / stars.length);
+      if (last != null) at += Math.min(1000, Math.max(0, now - last)) / step;
+      last = now;
+      const index = Math.min(stars.length - 1, Math.floor(at));
+      if (index !== previous) { previous = index; onStop(index); }
+      if (at >= stars.length) { onEnd(); return; }
+      lights.forEach(function (light, i) {
+        light.visible = !reduced || i === 0;
+        const pos = cometPosition(stars, reduced ? index : at - i * 0.06);
+        light.position.set(pos.x, pos.y, pos.z);
+      });
+      frame = requestAnimationFrame(tick);
+    }
+    frame = requestAnimationFrame(tick);
+    return function () {
+      closed = true;
+      cancelAnimationFrame(frame);
+      lights.forEach(function (light) { scene.remove(light); light.material.dispose(); });
+    };
+  }
+
   // ---- component -----------------------------------------------------------
 
   // Only action flow and shared-memory links are drawn; hub/member links just shape the layout.
@@ -321,6 +366,9 @@
     const hiddenRef = useRef({});
     const untilRef = useRef(Infinity);
     const space = useRef(null); // { THREE, tex, dust, flatten } once the scene exists
+    const [flightIndex, setFlightIndex] = useState("");
+    const [flightStop, setFlightStop] = useState(0);
+    const [sceneReady, setSceneReady] = useState(0);
     const [shape, setShape] = useState(savedShape);
     const shapeRef = useRef(shape);
     const [data, setData] = useState(graph || null);
@@ -344,6 +392,7 @@
     }, [playing, day, days]);
 
     function play() {
+      setFlightIndex("");
       if (playing) { setPlaying(false); return; }
       if (day == null || day >= days - 1) setDay(0);
       setPlaying(true);
@@ -497,6 +546,7 @@
           resumeTimer = setTimeout(function () { controls.autoRotate = true; }, 8000);
         });
         fg.current = g;
+        setSceneReady((n) => n + 1);
       }).catch(function (e) { setError(String(e)); });
       // Panes resize without a window resize. A hidden one reports 0 × 0: keep the last size then.
       const box = el.current;
@@ -550,6 +600,21 @@
       });
     }, [hidden, until]);
 
+    const starsById = new Map((data ? data.nodes : []).map((n) => [n.id, n]));
+    const flights = (data && Array.isArray(data.flights) ? data.flights : []).filter((f) =>
+      f && typeof f.channel === "string" && starsById.has("channel:" + f.channel) && Array.isArray(f.stops)
+      && f.stops.length >= 2 && f.stops.every((id) => typeof id === "string" && starsById.has(id) && starsById.get(id).group === "tool"));
+    const flight = flightIndex === "" ? null : flights[Number(flightIndex)];
+    useEffect(function () { setFlightIndex(""); }, [data]);
+    useEffect(function () {
+      const g = fg.current, sp = space.current;
+      if (!flight || !g || !sp || hidden.tool) return;
+      const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+      setFlightStop(0);
+      return flyComet(g.scene(), sp.THREE, sp.tex, flight.stops.map((id) => starsById.get(id)), motion,
+        setFlightStop, () => setFlightIndex(""));
+    }, [data, flightIndex, sceneReady, hidden.tool]);
+
     const s = (data && data.stats) || {};
     const agentName = ((data && data.nodes.find((n) => n.group === "agent")) || {}).label || "";
     // The desktop page has a definite height to fill; the dashboard and static pages do not.
@@ -572,16 +637,29 @@
         Object.keys(COLORS).filter((g) => g !== "agent" && (!data || data.nodes.some((n) => n.group === g))).map((g) =>
           h("label", { key: g, className: "flex items-center gap-1 cursor-pointer" },
             h("input", { type: "checkbox", checked: !hidden[g],
-              onChange: () => setHidden(Object.assign({}, hidden, { [g]: !hidden[g] })) }),
+              onChange: () => { if (g === "tool" && !hidden[g]) setFlightIndex(""); setHidden(Object.assign({}, hidden, { [g]: !hidden[g] })); } }),
             h("span", { style: { color: COLORS[g] } }, "●"), g))),
-      days > 1 && h("div", { className: "flex items-center gap-3 text-xs" },
-        h("button", { type: "button", onClick: play, "aria-label": playing ? "Pause replay" : "Replay the galaxy day by day",
+      (days > 1 || flights.length > 0) && h("div", { className: "flex flex-wrap items-center gap-3 text-xs" },
+        days > 1 && h("button", { type: "button", onClick: play, "aria-label": playing ? "Pause replay" : "Replay the galaxy day by day",
           className: "bg-transparent border border-border rounded px-1 py-0.5 text-xs cursor-pointer" }, playing ? "❚❚ Pause" : "▶ Replay"),
-        h("input", { type: "range", min: 0, max: days - 1, value: day == null ? days - 1 : day, "aria-label": "Day",
-          onChange: function (e) { setPlaying(false); const v = Number(e.target.value); setDay(v >= days - 1 ? null : v); },
+        days > 1 && h("input", { type: "range", min: 0, max: days - 1, value: day == null ? days - 1 : day, "aria-label": "Day",
+          onChange: function (e) { setFlightIndex(""); setPlaying(false); const v = Number(e.target.value); setDay(v >= days - 1 ? null : v); },
           style: { flex: 1, minWidth: 120 } }),
-        h("span", { className: "text-muted-foreground", style: { minWidth: 150, textAlign: "right" } },
-          day == null ? "Today · " + fmt(days) + " days" : "Day " + (day + 1) + " · " + utcDay(start + day * DAY))),
+        days > 1 && h("span", { className: "text-muted-foreground", style: { minWidth: 150, textAlign: "right" } },
+          day == null ? "Today · " + fmt(days) + " days" : "Day " + (day + 1) + " · " + utcDay(start + day * DAY)),
+        flights.length > 0 && h("select", { value: flightIndex, disabled: !!hidden.tool, "aria-label": "Fly a session",
+          className: "bg-transparent border border-border rounded px-1 py-0.5 text-xs", style: { maxWidth: 220 },
+          onChange: function (e) { setPlaying(false); setDay(null); setFlightIndex(e.target.value); } },
+          h("option", { value: "", style: fill ? { color: "CanvasText", background: "Canvas" } : { color: "#000" } }, "Fly a session…"),
+          Array.from(new Set(flights.map((f) => f.channel))).map((channel) => h("optgroup", { key: channel, label: channel },
+            flights.map((f, i) => ({ f, i })).filter((x) => x.f.channel === channel).map((x, n) => {
+              const f = x.f, date = Number.isFinite(f.started) ? new Date(f.started * 1000) : null;
+              const text = date && Number.isFinite(date.getTime()) ? (typeof f.title === "string" && f.title ? f.title : "Untitled")
+                + " · " + date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "Flight " + (n + 1);
+              return h("option", { key: x.i, value: String(x.i), style: fill ? { color: "CanvasText", background: "Canvas" } : { color: "#000" } }, text);
+            })))),
+        flight && h("span", { className: "text-muted-foreground" }, (starsById.get(flight.stops[flightStop]) || {}).label, " · ",
+          flightStop + 1, flight.cut ? " of the first " + flight.stops.length : " of " + flight.stops.length)),
       error && h("p", { className: "text-xs text-destructive" }, error),
       !data && !error && h("p", { className: "text-xs text-muted-foreground" }, "Mapping the galaxy…"),
       h("div", { style: fill ? { position: "relative", flex: 1, minHeight: 320 } : { position: "relative" } },

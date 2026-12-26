@@ -67,14 +67,16 @@ full project paths, and cuts a path inside a memory name to its last folder or f
 It also leaves out activity by hour unless you add `--active-hours`, which makes the core pulse
 there too. That puts `hours` in `graph.json`: for each hour of the day, its messages over the whole
 history as a percentage of the busiest hour's. It reveals when the agent is busy, and so can show
-when someone works and sleeps.
+when someone works and sleeps. Flights are also omitted unless `--flights` is given; that publishes
+ordered tool paths within individual sessions and their channels, though not titles or start times.
 It also includes the day (not the time) each star was first seen, which Replay uses, and the time
 the export was built (`built_at` in `graph.json`). For each tool and skill it also says roughly
 how long it has been unused: under 14 days, or at least 14, 30 or 60.
 
 `--private` adds the fact text, full paths, exact first-seen times, exact numbers of unused days
-and activity by hour (memory names stay capped at 48 characters); only use it for a page behind
-your own auth.
+and activity by hour (memory names stay capped at 48 characters); it and the dashboard also include
+session titles (up to 80 characters) and start times for flights. Only use private exports behind
+your own auth. `--flights` does not change a private export.
 
 Read `graph.json` before publishing it — entity names come from your agent's memory and can
 name people or clients. `--min-facts 2` keeps only entities with at least two facts, which
@@ -85,7 +87,8 @@ also drops most of the noise; `--hide "name,other"` leaves out stars by name, of
 the shortened label on the page. It matches whole names only, and splits on commas, so a name
 containing a comma cannot be hidden this way. The agent's own name (set with `--name`) and the
 five group hubs cannot be hidden. A name that matches nothing is reported on stderr, unless
-`--min-facts` had already dropped it; check those before publishing.
+`--min-facts` had already dropped it; check those before publishing. `--hide` does not edit session
+titles in private exports or the dashboard.
 
 ## What you are looking at
 
@@ -125,6 +128,16 @@ to today; drag the slider to stop on any day. Each star appears on the day it wa
 (memory entities on the day they were created), at its present size. Fading shows the estimated
 age as of each replay day. **Save image** downloads the current view as a PNG.
 
+**Fly a session** sends a comet through the tool stars a session used, in order. For each channel it
+lists the ten newest sessions with at least five tool calls, if at least two stops remain in the graph.
+A flight covers the session's first 2,000 tool results and at most 200 stops; repeats in a row are
+one stop, and hidden tools are skipped. When either limit leaves something out, the counter says so, for
+example "12 of the first 200". With reduced motion there is no glide and no tail: the light stays on
+each star for 0.6 seconds. Public exports have flights only with `--flights`; private views also show
+session titles and local start dates.
+
+![A comet flying between two tools](docs/comet.jpg)
+
 On an exported site, clicking a star puts it in the URL, so a link like
 `https://your-site/#skill:github-pr-workflow` opens with that star in view. Projects are keyed
 by folder name in a public export (`#project:my-app`), never by path. In a private export, projects
@@ -163,7 +176,7 @@ Large histories make the first graph build after a restart slow (seconds) while 
 
 ## Before you install
 
-- **Reads outside its own data:** `state.db` (sessions and messages) and the holographic
+- **Reads outside its own data:** `state.db` (sessions, including titles, and messages) and the holographic
   memory store `memory_store.db` in your Hermes home, read-only; the plugin never writes.
 - **Network:** the dashboard tab and the static page load 3d-force-graph 1.80.1 from
   `cdn.jsdelivr.net`, pinned by Subresource Integrity, so the browser refuses any other bytes.
