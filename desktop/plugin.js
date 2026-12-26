@@ -91045,8 +91045,14 @@ function loadLib() {
   const nodeShown = (hid, until) => (n2) => !hid[n2.group] && (n2.born == null || n2.born < until);
   const linkShown = (hid, until) => (l2) => l2.kind in LINK_COLORS && nodeShown(hid, until)(l2.source) && nodeShown(hid, until)(l2.target);
   const DAY = 86400;
+  function brightness(idle, built, until) {
+    if (!Number.isFinite(idle) || !Number.isFinite(built)) return 1;
+    const age = Math.max(0, idle - (built - Math.min(until, built)) / DAY);
+    return 1 - 0.85 * Math.min(1, Math.max(0, (age - 7) / 53));
+  }
   const utcDay = (t4) => new Date(t4 * 1e3).toLocaleDateString(void 0, { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
   const fmt = (n2) => Number(n2 || 0).toLocaleString();
+  const idleText = (n2) => (n2.group === "tool" || n2.group === "skill") && Number.isFinite(n2.idle) && n2.idle >= 14 ? "unused for " + fmt(n2.idle) + "+ days" : "";
   const esc = (s2) => String(s2).replace(/[&<>"']/g, (c4) => "&#" + c4.charCodeAt(0) + ";");
   const muted = (classes) => SDK.desktop ? { className: classes, style: { color: "#9aa0b4" } } : { className: (classes + " text-muted-foreground").trim() };
   function Detail({ node }) {
@@ -91064,6 +91070,7 @@ function loadLib() {
         rows.push(h3("div", { key: k }, k.replace("_", " "), ": ", h3("b", null, fmt(d2[k]))));
       });
     }
+    if (idleText(node)) rows.push(h3("div", { key: "idle" }, idleText(node)));
     if (d2.path) rows.push(h3("div", { key: "p" }, d2.path));
     if (node.group === "project") rows.push(h3("div", { key: "t" }, "tool calls: ", h3("b", null, fmt(d2.tool_calls))));
     if (d2.type) rows.push(h3("div", { key: "ty" }, "type: ", d2.type));
@@ -91161,7 +91168,7 @@ function loadLib() {
         const tex = glowTexture(THREE);
         const dust = galaxyDust(THREE, tex, shapeRef.current);
         const flatten2 = flattenForce(SHAPES[shapeRef.current].flat);
-        space.current = { THREE, tex, dust, flatten: flatten2 };
+        space.current = { THREE, tex, dust, flatten: flatten2, stars: /* @__PURE__ */ new Map() };
         let linked = "";
         try {
           if (SDK.deepLinks) linked = decodeURIComponent(location.hash.slice(1));
@@ -91174,7 +91181,7 @@ function loadLib() {
           const r2 = d2 < 1 ? 0 : 1 + 110 / d2;
           g2.cameraPosition(d2 < 1 ? { x: 0, y: 160, z: 320 } : { x: n2.x * r2, y: n2.y * r2 + 50, z: n2.z * r2 }, n2, 1200);
         }
-        const g2 = ForceGraph3D({ controlType: "orbit" })(el.current).backgroundColor("#000004").showNavInfo(false).width(el.current.clientWidth).height(el.current.clientHeight).warmupTicks(120).enableNodeDrag(false).nodeLabel((n2) => esc(n2.label) + " · " + fmt(n2.count)).nodeThreeObject(function(n2) {
+        const g2 = ForceGraph3D({ controlType: "orbit" })(el.current).backgroundColor("#000004").showNavInfo(false).width(el.current.clientWidth).height(el.current.clientHeight).warmupTicks(120).enableNodeDrag(false).nodeLabel((n2) => esc(n2.label) + " · " + fmt(n2.count) + (idleText(n2) ? " · " + idleText(n2) : "")).nodeThreeObject(function(n2) {
           const color3 = COLORS[n2.group] || "#999";
           if (n2.group === "agent") {
             const o3 = new THREE.Group();
@@ -91190,6 +91197,10 @@ function loadLib() {
           }
           const size = n2.group === "hub" ? 30 : 9 + Math.log10(1 + n2.count) * 5;
           const star = glow(THREE, tex, color3, size);
+          if (n2.group === "tool" || n2.group === "skill") {
+            star.material.opacity = brightness(n2.idle, data.built_at, untilRef.current);
+            space.current.stars.set(n2, star.material);
+          }
           if (n2.group !== "hub") return star;
           const o2 = new THREE.Group();
           o2.add(star);
@@ -91279,6 +91290,9 @@ function loadLib() {
       untilRef.current = until;
       const g2 = fg.current;
       if (g2) g2.nodeVisibility(nodeShown(hidden, until)).linkVisibility(linkShown(hidden, until));
+      if (space.current) space.current.stars.forEach((material, node) => {
+        material.opacity = brightness(node.idle, data && data.built_at, until);
+      });
     }, [hidden, until]);
     const s2 = data && data.stats || {};
     const agentName = (data && data.nodes.find((n2) => n2.group === "agent") || {}).label || "";

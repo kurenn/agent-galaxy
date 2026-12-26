@@ -239,9 +239,16 @@
   const linkShown = (hid, until) => (l) => l.kind in LINK_COLORS
     && nodeShown(hid, until)(l.source) && nodeShown(hid, until)(l.target);
   const DAY = 86400;
+  function brightness(idle, built, until) {
+    if (!Number.isFinite(idle) || !Number.isFinite(built)) return 1;
+    const age = Math.max(0, idle - (built - Math.min(until, built)) / DAY);
+    return 1 - 0.85 * Math.min(1, Math.max(0, (age - 7) / 53));
+  }
   const utcDay = (t) => new Date(t * 1000).toLocaleDateString(undefined, { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
 
   const fmt = (n) => Number(n || 0).toLocaleString();
+  const idleText = (n) => (n.group === "tool" || n.group === "skill") && Number.isFinite(n.idle) && n.idle >= 14
+    ? "unused for " + fmt(n.idle) + "+ days" : "";
   // 3d-force-graph puts string tooltips in with innerHTML; labels come from transcripts and memory.
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 
@@ -262,6 +269,7 @@
         rows.push(h("div", { key: k }, k.replace("_", " "), ": ", h("b", null, fmt(d[k]))));
       });
     }
+    if (idleText(node)) rows.push(h("div", { key: "idle" }, idleText(node)));
     if (d.path) rows.push(h("div", { key: "p" }, d.path));
     if (node.group === "project") rows.push(h("div", { key: "t" }, "tool calls: ", h("b", null, fmt(d.tool_calls))));
     if (d.type) rows.push(h("div", { key: "ty" }, "type: ", d.type));
@@ -352,7 +360,7 @@
         const tex = glowTexture(THREE);
         const dust = galaxyDust(THREE, tex, shapeRef.current);
         const flatten = flattenForce(SHAPES[shapeRef.current].flat);
-        space.current = { THREE: THREE, tex: tex, dust: dust, flatten: flatten };
+        space.current = { THREE: THREE, tex: tex, dust: dust, flatten: flatten, stars: new Map() };
 
         let linked = "";
         try {
@@ -374,7 +382,7 @@
           // Node drag off: its drag-end fakes a touch pointerup that crashes OrbitControls, and
           // stars are not meant to be moved anyway.
           .enableNodeDrag(false)
-          .nodeLabel((n) => esc(n.label) + " · " + fmt(n.count))
+          .nodeLabel((n) => esc(n.label) + " · " + fmt(n.count) + (idleText(n) ? " · " + idleText(n) : ""))
           .nodeThreeObject(function (n) {
             const color = COLORS[n.group] || "#999";
             if (n.group === "agent") {
@@ -390,6 +398,10 @@
             }
             const size = n.group === "hub" ? 30 : 9 + Math.log10(1 + n.count) * 5;
             const star = glow(THREE, tex, color, size);
+            if (n.group === "tool" || n.group === "skill") {
+              star.material.opacity = brightness(n.idle, data.built_at, untilRef.current);
+              space.current.stars.set(n, star.material);
+            }
             if (n.group !== "hub") return star;
             const o = new THREE.Group();
             o.add(star);
@@ -502,6 +514,9 @@
       untilRef.current = until;
       const g = fg.current;
       if (g) g.nodeVisibility(nodeShown(hidden, until)).linkVisibility(linkShown(hidden, until));
+      if (space.current) space.current.stars.forEach((material, node) => {
+        material.opacity = brightness(node.idle, data && data.built_at, until);
+      });
     }, [hidden, until]);
 
     const s = (data && data.stats) || {};

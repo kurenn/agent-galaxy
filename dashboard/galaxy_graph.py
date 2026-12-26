@@ -17,6 +17,8 @@ from pathlib import Path
 MAX_SKILLS = 40
 MAX_TRANSITIONS = 150
 MAX_PER_PROJECT = 6
+PUBLIC_IDLE_DAYS = (0, 14, 30, 60)
+_LAST_USE = "max(case when typeof(timestamp) in ('integer','real') and timestamp between -1.7976931348623157e308 and 1.7976931348623157e308 then timestamp end)"
 
 # Session working directories that are not projects: nowhere, a bare home, or Hermes itself.
 _NOT_PROJECT = re.compile(r"^(/|/root|/home/[^/]+|/Users/[^/]+|/opt/hermes(/.*)?|.*/\.hermes(/.*)?)?$")
@@ -111,6 +113,7 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
     leaves memory out entirely: entity names can name people and clients. *min_facts* skips
     memory entities with fewer facts (mostly noise). *hide* drops stars by name, any kind; the
     names that matched nothing are appended to the list *unmatched*, never to the graph."""
+    now = time.time()
     nodes, links = [], []
     hidden = {h.strip().casefold(): h.strip() for h in hide if h.strip()}
     matched = set()
@@ -120,9 +123,12 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
         matched.update(found)
         return bool(found)
 
-    def node(id_, label, group, count=0, born=None, **detail):  # born: first seen, unix seconds (None: always)
+    def node(id_, label, group, count=0, born=None, last=None, **detail):  # born: first seen (None: always); last: last use, unix seconds
+        idle = max(0, int((now - last) // 86400)) if last is not None else None
+        if public and idle is not None:
+            idle = max(n for n in PUBLIC_IDLE_DAYS if n <= idle)
         nodes.append({"id": id_, "label": label, "group": group, "count": count, "born": first_seen(born),
-                      "detail": detail})
+                      "idle": idle, "detail": detail})
 
     def link(a, b, kind, count=1):
         links.append({"source": a, "target": b, "kind": kind, "count": count})
@@ -136,12 +142,12 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
             stats["messages"] = state.execute("select count(*) from messages").fetchone()[0]
 
             tools = state.execute(
-                "select tool_name, count(*), min(timestamp) from messages where role='tool' and tool_name is not null "
+                "select tool_name, count(*), min(timestamp), " + _LAST_USE + " from messages where role='tool' and tool_name is not null "
                 "group by 1 order by 2 desc").fetchall()
-            stats["tool_calls"] = sum(c for _, c, _ in tools)
+            stats["tool_calls"] = sum(c for _, c, _, _ in tools)
             node("hub:tools", "Tools", "hub", stats["tool_calls"])
-            for tool, c, born in tools:
-                node(f"tool:{tool}", tool, "tool", c, born)
+            for tool, c, born, last in tools:
+                node(f"tool:{tool}", tool, "tool", c, born, last)
                 link("hub:tools", f"tool:{tool}", "member")
 
             # Which tool follows which, within a session: the agent's action flow.
@@ -153,11 +159,11 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
                 link(f"tool:{prev}", f"tool:{cur}", "flow", c)
 
             skills = state.execute(
-                _SKILL_VIEWS + "select skill, count(*), min(timestamp) from views where skill != '' "
+                _SKILL_VIEWS + "select skill, count(*), min(timestamp), " + _LAST_USE + " from views where skill != '' "
                 "group by 1 order by 2 desc limit ?", (MAX_SKILLS,)).fetchall()
-            node("hub:skills", "Skills", "hub", sum(c for _, c, _ in skills))
-            for skill, c, born in skills:
-                node(f"skill:{skill}", skill, "skill", c, born)
+            node("hub:skills", "Skills", "hub", sum(c for _, c, _, _ in skills))
+            for skill, c, born, last in skills:
+                node(f"skill:{skill}", skill, "skill", c, born, last)
                 link("hub:skills", f"skill:{skill}", "member")
 
             # One folder, one star, whatever spellings of it the sessions recorded.
@@ -269,7 +275,7 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
             l["source"], l["target"] = rename.get(l["source"], l["source"]), rename.get(l["target"], l["target"])
     ids = {n["id"] for n in nodes}
     links = [l for l in links if l["source"] in ids and l["target"] in ids]  # e.g. a skill outside the top 40
-    return {"nodes": nodes, "links": links, "stats": stats, "built_at": time.time()}
+    return {"nodes": nodes, "links": links, "stats": stats, "built_at": now}
 
 
 if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
@@ -311,6 +317,7 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
         g = build(d, public=True)
         assert not any("/" in str(v) for n in g["nodes"] for v in (n["id"], n["label"], *n["detail"].values())), "path leaked"
         assert not any("/" in l["source"] + l["target"] for l in g["links"]), "path leaked in a link"
+        assert all(n["idle"] is None for n in g["nodes"] if n["group"] not in ("tool", "skill"))
         assert {n["id"]: n["born"] for n in g["nodes"]}["tool:write"] == 0  # public: the day only
         assert {n["id"]: n["born"] for n in build(d)["nodes"]}["tool:write"] == 9
 
@@ -552,4 +559,39 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
                 assert born[key] is None, (key, born[key])
             assert born["tool:mixed"] == (day if public else day + 7)
             assert born["mix"] == born["channel:mix"] == (5 * day if public else 5 * day + 1)
+    with tempfile.TemporaryDirectory() as d:
+        now = time.time()
+        day = 86400
+        sdb = sqlite3.connect(Path(d) / "state.db")
+        sdb.executescript("create table sessions(id, source, cwd, started_at, tool_call_count);"
+                          "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp);")
+        sdb.execute("insert into sessions values (1,'cli','/x/app',?,0)", (now,))
+        rows = []
+        for name, age in [(str(n), n) for n in (0, 13, 14, 45, 400)] + [("future", -1)]:
+            for role in ("tool", "assistant"):
+                rows.append((role, name if role == "tool" else None,
+                             json.dumps([call(json.dumps({"name": name}))]) if role == "assistant" else None,
+                             now - (age + 0.25) * day))
+        for name, values in (("mixed", [now - 14.25 * day, "bad", b"bad", float("inf"), None]),
+                             ("text", ["bad"]), ("blob", [b"bad"]),
+                             ("infinite", [float("inf")]), ("null", [None])):
+            for value in values:
+                for role in ("tool", "assistant"):
+                    rows.append((role, name if role == "tool" else None,
+                                 json.dumps([call(json.dumps({"name": name}))]) if role == "assistant" else None, value))
+        sdb.executemany("insert into messages(session_id,role,tool_name,tool_calls,timestamp) values (1,?,?,?,?)", rows)
+        sdb.commit(); sdb.close()
+        for public in (False, True):
+            g = build(d, public=public)
+            idle = {n["id"]: n["idle"] for n in g["nodes"]}
+            for group in ("tool", "skill"):
+                for age in (0, 13, 14, 45, 400):
+                    expected = max(x for x in (0, 14, 30, 60) if x <= age) if public else age
+                    assert idle[f"{group}:{age}"] == expected
+                assert idle[f"{group}:future"] == 0
+                assert idle[f"{group}:mixed"] == 14
+                for name in ("text", "blob", "infinite", "null"):
+                    assert idle[f"{group}:{name}"] is None
+            assert all(n["idle"] is None for n in g["nodes"] if n["group"] not in ("tool", "skill"))
+            assert not public or all(n["idle"] is None or n["idle"] in (0, 14, 30, 60) for n in g["nodes"])
     print("galaxy_graph: ok")

@@ -65,10 +65,11 @@ Upload `galaxy-site/` to any static host. It must be served over HTTP(S) — the
 (entity names capped at 48 characters), and all counts. It leaves out memory fact text and
 full project paths, and cuts a path inside a memory name to its last folder or file name.
 It also includes the day (not the time) each star was first seen, which Replay uses, and the time
-the export was built (`built_at` in `graph.json`).
+the export was built (`built_at` in `graph.json`). For each tool and skill it also says roughly
+how long it has been unused: under 14 days, or at least 14, 30 or 60.
 
-`--private` adds the fact text, full paths and exact first-seen times (memory names stay capped at
-48 characters); only use it for a page behind your own auth.
+`--private` adds the fact text, full paths, exact first-seen times and exact numbers of unused days
+(memory names stay capped at 48 characters); only use it for a page behind your own auth.
 
 Read `graph.json` before publishing it — entity names come from your agent's memory and can
 name people or clients. `--min-facts 2` keeps only entities with at least two facts, which
@@ -92,6 +93,14 @@ five group hubs cannot be hidden. A name that matches nothing is reported on std
 | projects (pink) | sessions | session working directories (not `/`, a bare home, or Hermes's own) |
 | channels (orange) | sessions | session sources: cli, cron, subagent, api_server… |
 
+Tools and skills glow less after seven days without use, reaching their dimmest after 60 days;
+colour and size stay the same. Other stars do not fade. Hovering over or clicking a tool or skill
+unused for 14 days or more says how long it has been unused, counted to today even during a replay.
+A public export has only rough ages (0, 14, 30 or 60 days), so its stars start to dim at 14 days and
+can look brighter than their real age, in Replay too.
+
+![The same galaxy 40 days earlier and today: unused tools and skills have dimmed](docs/fading.jpg)
+
 Animated links: tool → next tool (top 150 sequences), project → its top 6 tools and skills,
 channel → project. Static links: memory entities that share a fact, and entities whose name
 mentions a project. Pick a galaxy type (elliptical, spiral, barred spiral, ring, irregular)
@@ -99,8 +108,8 @@ from the top bar; the choice is remembered per browser.
 
 **Replay** plays the galaxy forming one day at a time, from the first day anything was seen
 to today; drag the slider to stop on any day. Each star appears on the day it was first used
-(memory entities on the day they were created), at its present size. **Save image** downloads
-the current view as a PNG.
+(memory entities on the day they were created), at its present size. Fading shows the estimated
+age as of each replay day. **Save image** downloads the current view as a PNG.
 
 On an exported site, clicking a star puts it in the URL, so a link like
 `https://your-site/#skill:github-pr-workflow` opens with that star in view. Projects are keyed
