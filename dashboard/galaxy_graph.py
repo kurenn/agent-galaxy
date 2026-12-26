@@ -4,6 +4,7 @@ memory, projects and channels, built from its own state databases.
 Standard library only, so the dashboard route (plugin_api.py) and the static-site
 exporter (export.py) share it. Never writes: every database is opened mode=ro.
 """
+import math
 import ntpath
 import os
 import posixpath
@@ -23,19 +24,23 @@ _NOT_PROJECT = re.compile(r"^(/|/root|/home/[^/]+|/Users/[^/]+|/opt/hermes(/.*)?
 
 _DRIVE = re.compile(r"^[A-Za-z]:")
 _WINDOWS = re.compile(r"^(?:[A-Za-z]:|\\\\)")  # a drive letter or \\server\share
+_EXTENDED = re.compile(r"^(?:\\\\\?\\|//\?/)(?:(UNC[\\/])|(?=[A-Za-z]:))", re.I)  # \\?\C:\x, \\?\UNC\server\share
 
 
 def tidy_folder(cwd):
     """*cwd* without doubled or trailing separators, "." or "..", by the rules of the system it
     came from, not the one this runs on. A backslash in a POSIX path is part of a name."""
+    cwd = _EXTENDED.sub(lambda m: "\\\\" if m[1] else "", cwd)  # the same folder without the prefix
     if _WINDOWS.match(cwd):
         return ntpath.normpath(cwd).rstrip("\\")
+    if cwd.startswith("/"):  # //home/me is /home/me where Hermes runs; normpath would keep both slashes
+        cwd = "/" + cwd.lstrip("/")
     return posixpath.normpath(cwd)
 
 
 def folder_key(cwd):  # one per folder, whatever its spelling: Windows names ignore case
     folder = tidy_folder(cwd)
-    return ntpath.normcase(folder) if _WINDOWS.match(cwd) else folder
+    return ntpath.normcase(folder) if _WINDOWS.match(folder) else folder
 
 
 def is_project(cwd):
@@ -72,6 +77,10 @@ def cut_paths(label):  # public exports: each path keeps only its last folder or
 
 def _short(name):  # the cap on memory labels
     return name if len(name) <= 48 else name[:47] + "…"
+
+
+def first_seen(*times):  # the earliest usable one: SQLite keeps text or infinity even in a REAL column
+    return min((t for t in times if isinstance(t, (int, float)) and math.isfinite(t)), default=None)
 
 
 def _ro(home, name):
@@ -112,7 +121,8 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
         return bool(found)
 
     def node(id_, label, group, count=0, born=None, **detail):  # born: first seen, unix seconds (None: always)
-        nodes.append({"id": id_, "label": label, "group": group, "count": count, "born": born, "detail": detail})
+        nodes.append({"id": id_, "label": label, "group": group, "count": count, "born": first_seen(born),
+                      "detail": detail})
 
     def link(a, b, kind, count=1):
         links.append({"source": a, "target": b, "kind": kind, "count": count})
@@ -161,7 +171,7 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
                 p = projects.setdefault(key, {"count": 0, "tool_calls": 0, "born": None, "spellings": Counter()})
                 p["count"] += c
                 p["tool_calls"] += tc
-                p["born"] = min((b for b in (p["born"], born) if b is not None), default=None)
+                p["born"] = first_seen(p["born"], born)
                 p["spellings"][tidy_folder(cwd)] += c
             node("hub:projects", "Projects", "hub", sum(p["count"] for p in projects.values()))
             for key, p in sorted(projects.items(), key=lambda kp: -kp[1]["count"]):
@@ -264,12 +274,14 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
 
 if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
     for cwd in ("/workspace/app", "/home/me/code/app", "/Users/me/dev/app", "/srv/app", "C:\\Users\\me\\app",
-                "D:\\work\\app\\"):
+                "D:\\work\\app\\", "//srv/app", r"\\?\C:\work\app", r"\\?\UNC\nas\share\app"):
         assert is_project(cwd), cwd
     for cwd in ("", None, "/", "/root", "/home/me", "/home/me/", "/Users/me", "/opt/hermes", "/opt/hermes/x",
                 "/home/me/.hermes", "/home/me/.hermes/profiles/a", "C:", "C:\\", "C:\\Users\\me", "c:/users/me/",
                 "C:\\Users\\me\\.hermes\\x", "//", "///", "/home//me", "/home/me/./", "/home/me/x/..",
-                "C:\\Users\\me\\x\\..", "D:\\x\\.HERMES", "\\\\"):
+                "C:\\Users\\me\\x\\..", "D:\\x\\.HERMES", "\\\\", "//home/alice", "//home/alice/", "//root",
+                r"\\?\C:", r"\\?\C:\Users\me", r"\\?\c:\users\me\\", r"\\?\D:\x\.hermes\y", "//?/C:/Users/me",
+                "\\\\?\\UNC\\"):
         assert not is_project(cwd), cwd
     import json
     import tempfile
@@ -500,4 +512,44 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
         db.commit(); db.close()
         for public in (True, False):
             assert [(n["label"], n["born"]) for n in build(d, public=public)["nodes"] if n["group"] == "memory"] == [("Old", None)]
+
+    with tempfile.TemporaryDirectory() as d:  # prefixes that name no other folder, and times that are no time
+        day = 86400
+        cwds = ["/x/app", "//x/app", r"C:\x", r"\\?\C:\x", "\\\\?\\c:\\X\\", "//?/C:/x", r"\\srv\share\x",
+                r"\\?\UNC\srv\share\x", r"\\?\unc\Srv\Share\x", "//home/alice", r"\\?\C:\Users\alice", r"\\?\C:\y\.hermes"]
+        times = [  # source, cwd, started_at: a REAL column takes text, blobs and infinity too
+            ("bad", "/t/bad", "bad"), ("mix", "/t/mix", "bad"), ("mix", "/t/mix/", 5 * day + 1),
+            ("mix", "/t/mix/.", b"bad"), ("inf", "/t/inf", float("inf"))]
+        sdb = sqlite3.connect(Path(d) / "state.db")
+        sdb.executescript(
+            "create table sessions(id integer primary key, source, cwd, started_at real, tool_call_count);"
+            "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp real);")
+        sdb.executemany("insert into sessions(source, cwd, started_at, tool_call_count) values (?,?,?,0)",
+                        [("cli", cwd, day) for cwd in cwds] + times)
+        sdb.executemany("insert into messages(session_id, role, tool_name, tool_calls, timestamp) values (1,?,?,?,?)", [
+            ("tool", "text", None, "bad"), ("tool", "mixed", None, "bad"), ("tool", "mixed", None, day + 7),
+            ("assistant", None, json.dumps([good]), "bad")])
+        sdb.commit(); sdb.close()
+        db = sqlite3.connect(Path(d) / "memory_store.db")
+        db.executescript(
+            "create table facts(fact_id, content, trust_score); create table entities(entity_id, name, entity_type, created_at);"
+            "create table fact_entities(fact_id, entity_id);"
+            "insert into facts values (1,'a',1); insert into entities values (1,'Odd','x','bad');"
+            "insert into fact_entities values (1,1);")
+        db.commit(); db.close()
+
+        g = build(d)
+        assert {n["id"]: (n["count"], n["detail"]["path"]) for n in g["nodes"]
+                if n["group"] == "project" and not n["id"].startswith("project:/t/")} == {
+            "project:/x/app": (2, "/x/app"), "project:c:\\x": (4, r"C:\x"),
+            r"project:\\srv\share\x": (3, r"\\srv\share\x")}
+        for public in (True, False):
+            g = build(d, public=public)
+            json.dumps(g, allow_nan=False)
+            born = {n["label"] if n["group"] in ("project", "memory") else n["id"]: n["born"] for n in g["nodes"]}
+            assert all(b is None or type(b) in (int, float) for b in born.values()), born
+            for key in ("tool:text", "skill:good", "bad", "inf", "channel:bad", "channel:inf", "Odd"):
+                assert born[key] is None, (key, born[key])
+            assert born["tool:mixed"] == (day if public else day + 7)
+            assert born["mix"] == born["channel:mix"] == (5 * day if public else 5 * day + 1)
     print("galaxy_graph: ok")

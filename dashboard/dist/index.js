@@ -235,7 +235,7 @@
   // Only action flow and shared-memory links are drawn; hub/member links just shape the layout.
   // *until* is the replay's cutoff (unix seconds): stars first seen at it or later are not born yet. It is
   // exclusive because public builds round born down to midnight UTC, which is where a day's cutoff falls.
-  const nodeShown = (hid, until) => (n) => !hid[n.group] && !(n.born >= until);
+  const nodeShown = (hid, until) => (n) => !hid[n.group] && (n.born == null || n.born < until);
   const linkShown = (hid, until) => (l) => l.kind in LINK_COLORS
     && nodeShown(hid, until)(l.source) && nodeShown(hid, until)(l.target);
   const DAY = 86400;

@@ -91042,7 +91042,7 @@ function loadLib() {
       return DEFAULT_SHAPE;
     }
   }
-  const nodeShown = (hid, until) => (n2) => !hid[n2.group] && !(n2.born >= until);
+  const nodeShown = (hid, until) => (n2) => !hid[n2.group] && (n2.born == null || n2.born < until);
   const linkShown = (hid, until) => (l2) => l2.kind in LINK_COLORS && nodeShown(hid, until)(l2.source) && nodeShown(hid, until)(l2.target);
   const DAY = 86400;
   const utcDay = (t4) => new Date(t4 * 1e3).toLocaleDateString(void 0, { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
