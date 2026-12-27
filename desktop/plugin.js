@@ -91042,150 +91042,14 @@ function loadLib() {
       return DEFAULT_SHAPE;
     }
   }
-  const PULSE_SECONDS = 12;
-  const validHours = (hours) => Array.isArray(hours) && hours.length === 24 && hours.every(Number.isFinite);
-  function pulseLevel(hours, seconds) {
-    if (!validHours(hours)) return null;
-    const at = seconds * 24 / PULSE_SECONDS % 24, i2 = Math.floor(at);
-    const level = (n2) => Math.min(100, Math.max(0, hours[n2 % 24])) / 100;
-    return level(i2) + (level(i2 + 1) - level(i2)) * (1 - Math.cos(Math.PI * (at - i2))) / 2;
-  }
-  function pulse(halo, hours, still) {
-    const size = halo.scale.x, opacity = halo.material.opacity;
-    halo.onBeforeRender = function() {
-      const level = still.matches ? null : pulseLevel(hours, performance.now() / 1e3);
-      const k = level == null ? 1 : 0.75 + 0.5 * level;
-      halo.scale.set(size * k, size * k, 1);
-      halo.material.opacity = level == null ? opacity : 0.2 + 0.4 * level;
-    };
-  }
-  function cometPosition(stars, at) {
-    const t4 = Math.max(0, Math.min(stars.length - 1, at));
-    const i2 = Math.floor(t4), u2 = t4 - i2, a3 = stars[i2], b2 = stars[Math.min(i2 + 1, stars.length - 1)];
-    const ax = a3.x || 0, ay = a3.y || 0, az = a3.z || 0;
-    const bx = b2.x || 0, by = b2.y || 0, bz = b2.z || 0;
-    return {
-      x: ax + (bx - ax) * u2,
-      y: ay + (by - ay) * u2 + Math.sin(Math.PI * u2) * Math.hypot(bx - ax, by - ay, bz - az) * 0.12,
-      z: az + (bz - az) * u2
-    };
-  }
-  const MAX_SPARKS = 24, SPARK_SECONDS = 1.2;
-  const SPARK_COLORS = ["#ff5a4d", "#ffb3a8"];
-  function burstCounts(bursts, stops) {
-    const counts = /* @__PURE__ */ new Map();
-    (Array.isArray(bursts) ? bursts : []).forEach(function(burst) {
-      const [stop, count] = Array.isArray(burst) ? burst : [];
-      if (Number.isInteger(stop) && stops[stop] === "tool:delegate_task" && Number.isSafeInteger(count) && count > 0 && !counts.has(stop)) counts.set(stop, count);
-    });
-    return counts;
-  }
-  function spark(i2, n2, age) {
-    const t4 = Math.min(1, Math.max(0, age / SPARK_SECONDS));
-    const y2 = n2 === 1 ? 1 : 1 - (2 * i2 + 1) / n2, r2 = Math.sqrt(1 - y2 * y2), a3 = i2 * Math.PI * (3 - Math.sqrt(5));
-    const reach = 65 * (1 - Math.pow(1 - t4, 3));
-    return {
-      x: reach * r2 * Math.cos(a3),
-      y: reach * y2,
-      z: reach * r2 * Math.sin(a3),
-      size: 28 - 17 * t4,
-      opacity: Math.min(1, t4 * 6) * (1 - t4 * t4)
-    };
-  }
-  function flyComet(scene, THREE, tex, stars, bursts, motion, onStop, onEnd) {
-    const lights = Array.from({ length: 13 }, (_2, i2) => {
-      const light = glow(
-        THREE,
-        tex,
-        "#ffffff",
-        i2 ? 24 - (i2 - 1) * (16 / 11) : 34,
-        i2 ? 0.6 - (i2 - 1) * (0.55 / 11) : 1
-      );
-      light.raycast = function() {
-      };
-      light.frustumCulled = false;
-      light.visible = false;
-      scene.add(light);
-      return light;
-    });
-    let frame2, last = null, at = 0, previous = -1, closed = false, live = [];
-    function burst(stop) {
-      const sparks = Array.from({ length: Math.min(MAX_SPARKS, bursts.get(stop)) }, (_2, i2) => {
-        const s2 = glow(THREE, tex, SPARK_COLORS[i2 % SPARK_COLORS.length], 1, 0);
-        s2.raycast = function() {
-        };
-        s2.frustumCulled = false;
-        scene.add(s2);
-        return s2;
-      });
-      return { stop, sparks };
-    }
-    function drop(sprite) {
-      scene.remove(sprite);
-      sprite.material.dispose();
-    }
-    function burn({ stop, sparks }, step2) {
-      const age = (at - stop) * step2 / 1e3, star = stars[stop];
-      if (age >= SPARK_SECONDS) return false;
-      sparks.forEach(function(s2, i2) {
-        const p2 = spark(i2, sparks.length, age);
-        s2.position.set((star.x || 0) + p2.x, (star.y || 0) + p2.y, (star.z || 0) + p2.z);
-        s2.scale.set(p2.size, p2.size, 1);
-        s2.material.opacity = p2.opacity;
-      });
-      return true;
-    }
-    function tick(now4) {
-      if (closed) return;
-      const reduced = motion.matches;
-      const step2 = reduced ? 600 : Math.min(600, 4e4 / stars.length);
-      if (last != null) at += Math.min(1e3, Math.max(0, now4 - last)) / step2;
-      last = now4;
-      const index6 = Math.min(stars.length - 1, Math.floor(at));
-      if (index6 !== previous) {
-        for (let stop = previous + 1; !reduced && stop <= index6; stop++) if (bursts.has(stop)) live.push(burst(stop));
-        previous = index6;
-        onStop(index6);
-      }
-      live = live.filter(function(b2) {
-        const burning = !reduced && burn(b2, step2);
-        if (!burning) b2.sparks.forEach(drop);
-        return burning;
-      });
-      if (at >= stars.length && !live.length) {
-        onEnd();
-        return;
-      }
-      lights.forEach(function(light, i2) {
-        light.visible = !reduced || i2 === 0;
-        const pos = cometPosition(stars, reduced ? index6 : at - i2 * 0.06);
-        light.position.set(pos.x, pos.y, pos.z);
-      });
-      frame2 = requestAnimationFrame(tick);
-    }
-    frame2 = requestAnimationFrame(tick);
-    return function() {
-      closed = true;
-      cancelAnimationFrame(frame2);
-      lights.forEach(drop);
-      live.forEach((b2) => b2.sparks.forEach(drop));
-      live = [];
-    };
-  }
   const nodeShown = (hid, until) => (n2) => !hid[n2.group] && (n2.born == null || n2.born < until);
   const linkShown = (hid, until) => (l2) => l2.kind in LINK_COLORS && nodeShown(hid, until)(l2.source) && nodeShown(hid, until)(l2.target);
   const DAY = 86400;
-  function brightness(idle, built, until) {
-    if (!Number.isFinite(idle) || !Number.isFinite(built)) return 1;
-    const age = Math.max(0, idle - (built - Math.min(until, built)) / DAY);
-    return 1 - 0.85 * Math.min(1, Math.max(0, (age - 7) / 53));
-  }
   const utcDay = (t4) => new Date(t4 * 1e3).toLocaleDateString(void 0, { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
   const fmt = (n2) => Number(n2 || 0).toLocaleString();
-  const idleText = (n2) => (n2.group === "tool" || n2.group === "skill") && Number.isFinite(n2.idle) && n2.idle >= 14 ? "unused for " + fmt(n2.idle) + "+ days" : "";
   const esc = (s2) => String(s2).replace(/[&<>"']/g, (c4) => "&#" + c4.charCodeAt(0) + ";");
   const muted = (classes) => SDK.desktop ? { className: classes, style: { color: "#9aa0b4" } } : { className: (classes + " text-muted-foreground").trim() };
-  function Detail({ node, hours }) {
+  function Detail({ node }) {
     if (!node) {
       return h3(
         "p",
@@ -91199,12 +91063,7 @@ function loadLib() {
       ["sessions", "messages", "tool_calls", "facts"].forEach(function(k) {
         rows.push(h3("div", { key: k }, k.replace("_", " "), ": ", h3("b", null, fmt(d2[k]))));
       });
-      if (validHours(hours)) {
-        const peak = String(hours.indexOf(Math.max.apply(null, hours))).padStart(2, "0");
-        rows.push(h3("div", { key: "peak" }, "busiest around " + peak + ":00 (agent's local time)"));
-      }
     }
-    if (idleText(node)) rows.push(h3("div", { key: "idle" }, idleText(node)));
     if (d2.path) rows.push(h3("div", { key: "p" }, d2.path));
     if (node.group === "project") rows.push(h3("div", { key: "t" }, "tool calls: ", h3("b", null, fmt(d2.tool_calls))));
     if (d2.type) rows.push(h3("div", { key: "ty" }, "type: ", d2.type));
@@ -91233,9 +91092,6 @@ function loadLib() {
     const hiddenRef = useRef2({});
     const untilRef = useRef2(Infinity);
     const space = useRef2(null);
-    const [flightIndex, setFlightIndex] = useState3("");
-    const [flightStop, setFlightStop] = useState3(0);
-    const [sceneReady, setSceneReady] = useState3(0);
     const [shape, setShape] = useState3(savedShape);
     const shapeRef = useRef2(shape);
     const [data, setData] = useState3(graph || null);
@@ -91262,7 +91118,6 @@ function loadLib() {
       };
     }, [playing, day, days]);
     function play() {
-      setFlightIndex("");
       if (playing) {
         setPlaying(false);
         return;
@@ -91304,10 +91159,9 @@ function loadLib() {
           degree[l2.target] = (degree[l2.target] || 0) + 1;
         });
         const tex = glowTexture(THREE);
-        const still = window.matchMedia("(prefers-reduced-motion: reduce)");
         const dust = galaxyDust(THREE, tex, shapeRef.current);
         const flatten2 = flattenForce(SHAPES[shapeRef.current].flat);
-        space.current = { THREE, tex, dust, flatten: flatten2, stars: /* @__PURE__ */ new Map() };
+        space.current = { THREE, tex, dust, flatten: flatten2 };
         let linked = "";
         try {
           if (SDK.deepLinks) linked = decodeURIComponent(location.hash.slice(1));
@@ -91320,7 +91174,7 @@ function loadLib() {
           const r2 = d2 < 1 ? 0 : 1 + 110 / d2;
           g2.cameraPosition(d2 < 1 ? { x: 0, y: 160, z: 320 } : { x: n2.x * r2, y: n2.y * r2 + 50, z: n2.z * r2 }, n2, 1200);
         }
-        const g2 = ForceGraph3D({ controlType: "orbit" })(el.current).backgroundColor("#000004").showNavInfo(false).width(el.current.clientWidth).height(el.current.clientHeight).warmupTicks(120).enableNodeDrag(false).nodeLabel((n2) => esc(n2.label) + " · " + fmt(n2.count) + (idleText(n2) ? " · " + idleText(n2) : "")).nodeThreeObject(function(n2) {
+        const g2 = ForceGraph3D({ controlType: "orbit" })(el.current).backgroundColor("#000004").showNavInfo(false).width(el.current.clientWidth).height(el.current.clientHeight).warmupTicks(120).enableNodeDrag(false).nodeLabel((n2) => esc(n2.label) + " · " + fmt(n2.count)).nodeThreeObject(function(n2) {
           const color3 = COLORS[n2.group] || "#999";
           if (n2.group === "agent") {
             const o3 = new THREE.Group();
@@ -91328,7 +91182,6 @@ function loadLib() {
             const halo = glow(THREE, tex, "#ffc46b", 190, 0.45);
             halo.raycast = function() {
             };
-            pulse(halo, data.hours, still);
             o3.add(halo);
             const l3 = label2(THREE, n2.label, "#ffc46b");
             l3.position.y = 40;
@@ -91337,10 +91190,6 @@ function loadLib() {
           }
           const size = n2.group === "hub" ? 30 : 9 + Math.log10(1 + n2.count) * 5;
           const star = glow(THREE, tex, color3, size);
-          if (n2.group === "tool" || n2.group === "skill") {
-            star.material.opacity = brightness(n2.idle, data.built_at, untilRef.current);
-            space.current.stars.set(n2, star.material);
-          }
           if (n2.group !== "hub") return star;
           const o2 = new THREE.Group();
           o2.add(star);
@@ -91388,7 +91237,6 @@ function loadLib() {
           }, 8e3);
         });
         fg.current = g2;
-        setSceneReady((n2) => n2 + 1);
       }).catch(function(e3) {
         setError(String(e3));
       });
@@ -91431,34 +91279,7 @@ function loadLib() {
       untilRef.current = until;
       const g2 = fg.current;
       if (g2) g2.nodeVisibility(nodeShown(hidden, until)).linkVisibility(linkShown(hidden, until));
-      if (space.current) space.current.stars.forEach((material, node) => {
-        material.opacity = brightness(node.idle, data && data.built_at, until);
-      });
     }, [hidden, until]);
-    const starsById = new Map((data ? data.nodes : []).map((n2) => [n2.id, n2]));
-    const flights = (data && Array.isArray(data.flights) ? data.flights : []).filter((f2) => f2 && typeof f2.channel === "string" && starsById.has("channel:" + f2.channel) && Array.isArray(f2.stops) && f2.stops.length >= 2 && f2.stops.every((id) => typeof id === "string" && starsById.has(id) && starsById.get(id).group === "tool"));
-    const flight = flightIndex === "" ? null : flights[Number(flightIndex)];
-    const bursts = flight ? burstCounts(flight.bursts, flight.stops) : /* @__PURE__ */ new Map();
-    const subagents = bursts.get(flightStop);
-    useEffect3(function() {
-      setFlightIndex("");
-    }, [data]);
-    useEffect3(function() {
-      const g2 = fg.current, sp = space.current;
-      if (!flight || !g2 || !sp || hidden.tool) return;
-      const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-      setFlightStop(0);
-      return flyComet(
-        g2.scene(),
-        sp.THREE,
-        sp.tex,
-        flight.stops.map((id) => starsById.get(id)),
-        bursts,
-        motion,
-        setFlightStop,
-        () => setFlightIndex("")
-      );
-    }, [data, flightIndex, sceneReady, hidden.tool]);
     const s2 = data && data.stats || {};
     const agentName = (data && data.nodes.find((n2) => n2.group === "agent") || {}).label || "";
     const fill = SDK.desktop;
@@ -91490,77 +91311,38 @@ function loadLib() {
           h3("input", {
             type: "checkbox",
             checked: !hidden[g2],
-            onChange: () => {
-              if (g2 === "tool" && !hidden[g2]) setFlightIndex("");
-              setHidden(Object.assign({}, hidden, { [g2]: !hidden[g2] }));
-            }
+            onChange: () => setHidden(Object.assign({}, hidden, { [g2]: !hidden[g2] }))
           }),
           h3("span", { style: { color: COLORS[g2] } }, "●"),
           g2
         ))
       ),
-      (days > 1 || flights.length > 0) && h3(
+      days > 1 && h3(
         "div",
-        { className: "flex flex-wrap items-center gap-3 text-xs" },
-        days > 1 && h3("button", {
+        { className: "flex items-center gap-3 text-xs" },
+        h3("button", {
           type: "button",
           onClick: play,
           "aria-label": playing ? "Pause replay" : "Replay the galaxy day by day",
           className: "bg-transparent border border-border rounded px-1 py-0.5 text-xs cursor-pointer"
         }, playing ? "❚❚ Pause" : "▶ Replay"),
-        days > 1 && h3("input", {
+        h3("input", {
           type: "range",
           min: 0,
           max: days - 1,
           value: day == null ? days - 1 : day,
           "aria-label": "Day",
           onChange: function(e3) {
-            setFlightIndex("");
             setPlaying(false);
             const v2 = Number(e3.target.value);
             setDay(v2 >= days - 1 ? null : v2);
           },
           style: { flex: 1, minWidth: 120 }
         }),
-        days > 1 && h3(
+        h3(
           "span",
           { className: "text-muted-foreground", style: { minWidth: 150, textAlign: "right" } },
           day == null ? "Today · " + fmt(days) + " days" : "Day " + (day + 1) + " · " + utcDay(start + day * DAY)
-        ),
-        flights.length > 0 && h3(
-          "select",
-          {
-            value: flightIndex,
-            disabled: !!hidden.tool,
-            "aria-label": "Fly a session",
-            className: "bg-transparent border border-border rounded px-1 py-0.5 text-xs",
-            style: { maxWidth: 220 },
-            onChange: function(e3) {
-              setPlaying(false);
-              setDay(null);
-              setFlightStop(0);
-              setFlightIndex(e3.target.value);
-            }
-          },
-          h3("option", { value: "", style: fill ? { color: "CanvasText", background: "Canvas" } : { color: "#000" } }, "Fly a session…"),
-          Array.from(new Set(flights.map((f2) => f2.channel))).map((channel) => h3(
-            "optgroup",
-            { key: channel, label: channel },
-            flights.map((f2, i2) => ({ f: f2, i: i2 })).filter((x2) => x2.f.channel === channel).map((x2, n2) => {
-              const f2 = x2.f, date = Number.isFinite(f2.started) ? new Date(f2.started * 1e3) : null;
-              const text2 = date && Number.isFinite(date.getTime()) ? (typeof f2.title === "string" && f2.title ? f2.title : "Untitled") + " · " + date.toLocaleDateString(void 0, { year: "numeric", month: "short", day: "numeric" }) : "Flight " + (n2 + 1);
-              return h3("option", { key: x2.i, value: String(x2.i), style: fill ? { color: "CanvasText", background: "Canvas" } : { color: "#000" } }, text2);
-            })
-          ))
-        ),
-        flight && h3(
-          "span",
-          { className: "text-muted-foreground" },
-          (starsById.get(flight.stops[flightStop]) || {}).label,
-          " · ",
-          flightStop + 1,
-          flight.cut ? " of the first " + flight.stops.length : " of " + flight.stops.length,
-          subagents ? " · " + fmt(subagents) + (subagents === 1 ? " sub-agent" : " sub-agents") : ""
         )
       ),
       error2 && h3("p", { className: "text-xs text-destructive" }, error2),
@@ -91584,7 +91366,7 @@ function loadLib() {
             borderRadius: 8,
             border: "1px solid rgba(255,255,255,0.12)"
           }
-        }, h3(Detail, { node: selected, hours: data && data.hours }))
+        }, h3(Detail, { node: selected }))
       )
     );
   }
