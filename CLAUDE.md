@@ -50,8 +50,8 @@ dashboard's own page.
 
 - `galaxy_graph.py` stays standard library only and opens every database with `mode=ro`.
 - Node ids are a prefix and a key (`tool:`, `skill:`, `project:`, `entity:`, `channel:`, `hub:`),
-  except the core, which is just `agent`. Exported sites put them in shared URLs, so changing the
-  scheme breaks existing links.
+  except the core, which is just `agent`. Exported sites put them in shared URLs (except projects in
+  a private export, whose id is the folder path), so changing the scheme breaks existing links.
 - A new `build()` field that could identify a person, client or path must be left out when
   `public=True`, with a self-check assertion next to the existing "path leaked" ones.
 - CDN scripts are pinned by exact version and Subresource Integrity hash. Change both together,
@@ -68,8 +68,8 @@ dashboard's own page.
   whole `graph.json` before publishing.
 - **Labels are untrusted.** They come from transcripts and memory, and 3d-force-graph inserts
   string tooltips as HTML. Pass every label through `esc()` before it reaches one.
-- **The dashboard route returns memory fact text.** It relies on the dashboard's login and must
-  never be exposed without it.
+- **The dashboard route returns memory fact text and full folder paths.** It relies on the
+  dashboard's login and must never be exposed without it.
 
 ## Which Hermes surface shows the tab
 
