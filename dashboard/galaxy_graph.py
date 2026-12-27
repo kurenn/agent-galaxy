@@ -11,15 +11,12 @@ import posixpath
 import re
 import sqlite3
 import time
-from bisect import bisect_right
 from collections import Counter
 from pathlib import Path
 
 MAX_SKILLS = 40
 MAX_TRANSITIONS = 150
 MAX_PER_PROJECT = 6
-PUBLIC_IDLE_DAYS = (0, 14, 30, 60)
-_LAST_USE = "max(case when typeof(timestamp) in ('integer','real') and timestamp between -1.7976931348623157e308 and 1.7976931348623157e308 then timestamp end)"
 
 # Session working directories that are not projects: nowhere, a bare home, or Hermes itself.
 _NOT_PROJECT = re.compile(r"^(/|/root|/home/[^/]+|/Users/[^/]+|/opt/hermes(/.*)?|.*/\.hermes(/.*)?)?$")
@@ -99,37 +96,20 @@ _USABLE_TIME = "typeof(timestamp) in ('integer','real') and timestamp between -1
 
 
 def _unique_messages(columns, kind):
-    """A subquery of the rows of one *kind* without compaction's copies; "delegation" takes a session id."""
-    call_id = "tool_call_id" if "tool_call_id" in columns else "null as tool_call_id"
-    fields = {"tool": "id, session_id, tool_name, timestamp, " + call_id, "assistant": "session_id, timestamp, tool_calls",
-              "delegation": "id, timestamp, tool_calls", "message": "timestamp"}[kind]
+    """A subquery of rows of one kind without compaction copies."""
+    fields = {"tool": "id, session_id, tool_name, timestamp", "assistant": "session_id, timestamp, tool_calls",
+              "message": "timestamp"}[kind]
     source_filter = {"tool": " where role='tool' and tool_name is not null",
-                     "assistant": " where role='assistant' and tool_calls like '%skill_view%'",
-                     "delegation": " where session_id=? and role='assistant' and tool_calls like '%delegate_task%'",
-                     "message": ""}[kind]
+                     "assistant": " where role='assistant' and tool_calls like '%skill_view%'", "message": ""}[kind]
     if "tool_call_id" not in columns:
         return "(select " + fields + " from messages" + source_filter + ")"
     keys = {"tool": "session_id, tool_call_id, tool_name, timestamp",
             "assistant": "session_id, role, timestamp, tool_calls",
-            "delegation": "session_id, role, timestamp, tool_calls",
             "message": "session_id, role, timestamp, tool_call_id, tool_name"}
-    eligible = {"tool": "tool_call_id is not null and tool_call_id != ''", "assistant": "1", "delegation": "1",
-                "message": "1"}[kind]
+    eligible = {"tool": "tool_call_id is not null and tool_call_id != ''", "assistant": "1", "message": "1"}[kind]
     return ("(select " + fields + " from (select " + fields + ", row_number() over (partition by " + keys[kind] +
             ", case when " + _USABLE_TIME + " and " + eligible + " then null else id end order by id) copy_rank "
             "from messages" + source_filter + ") where copy_rank=1)")
-
-
-def _by_hour(quarters):
-    """Messages in each local hour as a percentage of the busiest, or None without a time."""
-    counts = [0] * 24
-    # By quarter hour, which every current time zone offset and clock change is a multiple of.
-    for quarter, c in quarters:
-        if quarter is not None:
-            counts[time.localtime(quarter * 900).tm_hour] += c
-    peak = max(counts)
-    # 100 is the busiest hour's alone: rounding must not tie a quieter one with it, as the panel names the first.
-    return [100 if c == peak else min(99, round(100 * c / peak)) for c in counts] if peak else None
 
 
 # `views`: one row per skill_view call, skill NULL unless it is readable text. History holds truncated
@@ -145,66 +125,12 @@ _SKILL_VIEWS = (
     "case when json_type(args, '$.name') = 'text' then json_extract(args, '$.name') end end skill from calls) ")
 
 
-# One row for each delegate_task call of one session, with the two places a call keeps its id.
-_DELEGATIONS = (
-    "select m.timestamp, m.id, "  # json_extract() alone gives an object or array back as text, like an id
-    "case json_type(j.value, '$.id') when 'text' then json_extract(j.value, '$.id') end, "
-    "case json_type(j.value, '$.call_id') when 'text' then json_extract(j.value, '$.call_id') end "
-    "from {messages} m, json_each(case when json_valid(m.tool_calls) then m.tool_calls else '[]' end) j "
-    "where typeof(m.id)='integer' and typeof(m.timestamp) in ('integer','real') and m.timestamp between 0 and ? "
-    "and case when j.type = 'object' then json_extract(j.value, '$.function.name') end = 'delegate_task'")
-
-
-def _bursts(state, columns, session_columns, sid, results, now):
-    """{stop index: sub-agents started there} for one flight. *columns* are those of messages,
-    *session_columns* those of sessions; *results* holds (message id, call id, stop index) of each
-    delegate_task result the flight covers, in id order."""
-    if not results:
-        return {}
-    own = ""
-    if "end_reason" in session_columns:
-        # A session continued by compaction has the closed one as its parent and keeps its source. It also
-        # keeps its model_config, so only a sub-agent this session started is marked with this session's id.
-        marked = ("case when json_valid(model_config) then json_extract(model_config, '$._delegate_from') end=?1"
-                  if "model_config" in session_columns else "0")
-        own = f"and (not exists(select 1 from sessions where id=?1 and end_reason='compression') or {marked})"
-    starts = [t for t, in state.execute(
-        "select started_at from sessions where parent_session_id=?1 and +source='subagent' "  # +: use the parent index
-        "and typeof(started_at) in ('integer','real') and started_at between 0 and ?2 " + own, (sid, now))]
-    if not starts:
-        return {}
-    calls = {}  # (time, message id) -> the ids of its delegate_task calls
-    for sent, message, *names in state.execute(
-            _DELEGATIONS.format(messages=_unique_messages(columns, "delegation")), (sid, now)):
-        ids = calls.setdefault((sent, message), set())
-        ids.update([n for n in names if n][:1])  # `id`, else `call_id`
-    order = sorted(calls)  # by time, not id: what compaction carried forward has new ids
-    times = [sent for sent, _ in order]
-    owned = Counter(bisect_right(times, started) - 1 for started in starts)
-    del owned[-1]  # started before any call
-    result_ids = [message for message, _, _ in results]
-    counts = Counter()
-    for call, started in owned.items():
-        wanted = calls[order[call]] if "tool_call_id" in columns else None
-        # Only a result after the message: some local models give every call the same id.
-        for _, call_id, stop in results[bisect_right(result_ids, order[call][1]):]:
-            if not wanted or call_id in wanted:
-                counts[stop] += started
-                break
-    return counts
-
-
-def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), unmatched=None, active_hours=False, flights=False):
+def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), unmatched=None):
     """The graph for the Hermes home at *home*. *public* drops memory fact text and full
     project paths, for pages published outside the authenticated dashboard. *memory=False*
     leaves memory out entirely: entity names can name people and clients. *min_facts* skips
     memory entities with fewer facts (mostly noise). *hide* drops stars by name, any kind; the
-    names that matched nothing are appended to the list *unmatched*, never to the graph.
-    Activity by hour shows when someone works and sleeps: a public graph has it only with
-    *active_hours*, a private one always. Ordered tool paths can reveal session activity: a
-    public graph has flights only with *flights*, a private one always, including titles and times.
-    A flight also counts the sub-agents its session started at each delegating stop."""
-    now = time.time()
+    names that matched nothing are appended to the list *unmatched*, never to the graph."""
     nodes, links = [], []
     hidden = {h.strip().casefold(): h.strip() for h in hide if h.strip()}
     matched = set()
@@ -214,19 +140,14 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
         matched.update(found)
         return bool(found)
 
-    def node(id_, label, group, count=0, born=None, last=None, **detail):  # born: first seen (None: always); last: last use, unix seconds
-        idle = max(0, int((now - last) // 86400)) if last is not None else None
-        if public and idle is not None:
-            idle = max(n for n in PUBLIC_IDLE_DAYS if n <= idle)
+    def node(id_, label, group, count=0, born=None, **detail):  # born: first seen, unix seconds (None: always)
         nodes.append({"id": id_, "label": label, "group": group, "count": count, "born": first_seen(born),
-                      "idle": idle, "detail": detail})
+                      "detail": detail})
 
     def link(a, b, kind, count=1):
         links.append({"source": a, "target": b, "kind": kind, "count": count})
 
     stats = {}
-    flight_rows = []
-    hours = None
     project_by_name = {}
     state = _ro(home, "state.db")
     if state:
@@ -237,24 +158,15 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
             state.execute("create temp table skill_views as " +
                           _SKILL_VIEWS.format(messages=_unique_messages(columns, "assistant")) + "select * from views")
             stats["sessions"] = state.execute("select count(*) from sessions").fetchone()[0]
-            messages = _unique_messages(columns, "message")
-            if active_hours or not public:
-                quarters = state.execute(
-                    "select case when typeof(timestamp) in ('integer','real') and timestamp between 0 and ? "
-                    "then cast(timestamp / 900 as integer) end quarter, count(*) from " + messages + " group by 1", (now,)
-                ).fetchall()
-                stats["messages"] = sum(c for _, c in quarters)
-                hours = _by_hour(quarters)
-            else:
-                stats["messages"] = state.execute("select count(*) from " + messages).fetchone()[0]
+            stats["messages"] = state.execute("select count(*) from " + _unique_messages(columns, "message")).fetchone()[0]
 
             tools = state.execute(
-                "select tool_name, count(*), min(timestamp), " + _LAST_USE + " from tool_messages "
+                "select tool_name, count(*), min(timestamp) from tool_messages "
                 "group by 1 order by 2 desc").fetchall()
-            stats["tool_calls"] = sum(c for _, c, _, _ in tools)
+            stats["tool_calls"] = sum(c for _, c, _ in tools)
             node("hub:tools", "Tools", "hub", stats["tool_calls"])
-            for tool, c, born, last in tools:
-                node(f"tool:{tool}", tool, "tool", c, born, last)
+            for tool, c, born in tools:
+                node(f"tool:{tool}", tool, "tool", c, born)
                 link("hub:tools", f"tool:{tool}", "member")
 
             # Which tool follows which, within a session: the agent's action flow.
@@ -266,11 +178,11 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
                 link(f"tool:{prev}", f"tool:{cur}", "flow", c)
 
             skills = state.execute(
-                "select skill, count(*), min(timestamp), " + _LAST_USE + " from skill_views where skill != '' "
+                "select skill, count(*), min(timestamp) from skill_views where skill != '' "
                 "group by 1 order by 2 desc limit ?", (MAX_SKILLS,)).fetchall()
-            node("hub:skills", "Skills", "hub", sum(c for _, c, _, _ in skills))
-            for skill, c, born, last in skills:
-                node(f"skill:{skill}", skill, "skill", c, born, last)
+            node("hub:skills", "Skills", "hub", sum(c for _, c, _ in skills))
+            for skill, c, born in skills:
+                node(f"skill:{skill}", skill, "skill", c, born)
                 link("hub:skills", f"skill:{skill}", "member")
 
             # One folder, one star, whatever spellings of it the sessions recorded.
@@ -328,40 +240,6 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
                     runs[src, folders[cwd]] += c
             for (src, key), c in runs.items():
                 link(f"channel:{src}", f"project:{key}", "runs-in", c)
-            if flights or not public:
-                state.execute("create index temp.tool_session on tool_messages(session_id, id)")
-                session_columns = {row[1].lower() for row in state.execute("pragma table_info(sessions)")}
-                title_column = "title" if "title" in session_columns else "null"
-                sessions = state.execute(
-                    f"select id, source, started_at, {title_column} from (select id, source, started_at, {title_column}, "
-                    "row_number() over (partition by source order by started_at desc, id desc) flight_rank "
-                    "from sessions where typeof(started_at) in ('integer','real') and started_at between 0 and ? "
-                    "and tool_call_count >= 5) where flight_rank <= 10 order by source, started_at desc, flight_rank", (now,)).fetchall()
-                for sid, src, started, session_title in sessions:
-                    stops, delegated = [], []
-                    cut = False
-                    rows = state.execute("select tool_name, id, tool_call_id from tool_messages where session_id=? "
-                                         "order by id limit 2001", (sid,))
-                    for index, (tool, message, call_id) in enumerate(rows):
-                        if index == 2000:
-                            cut = True
-                            break
-                        star = f"tool:{tool}"
-                        if not stops or stops[-1] != star:
-                            if len(stops) == 200:
-                                cut = True
-                                break
-                            stops.append(star)
-                        if tool == "delegate_task" and type(message) is int:
-                            delegated.append((message, call_id, len(stops) - 1))
-                    flight = {"channel": src, "stops": stops}
-                    if "parent_session_id" in session_columns:
-                        flight["bursts"] = _bursts(state, columns, session_columns, sid, delegated, now)
-                    if cut:
-                        flight["cut"] = True
-                    if not public:
-                        flight.update(title=session_title[:80] if isinstance(session_title, str) else None, started=started)
-                    flight_rows.append(flight)
         state.close()
 
     mem = _ro(home, "memory_store.db") if memory else None
@@ -416,26 +294,7 @@ def build(home, name="Hermes", public=False, memory=True, min_facts=1, hide=(), 
             l["source"], l["target"] = rename.get(l["source"], l["source"]), rename.get(l["target"], l["target"])
     ids = {n["id"] for n in nodes}
     links = [l for l in links if l["source"] in ids and l["target"] in ids]  # e.g. a skill outside the top 40
-    kept_flights = []
-    for flight in flight_rows:
-        channel = flight["channel"]
-        if f"channel:{channel}" not in ids:
-            continue
-        stops, bursts, found = [], Counter(), flight.pop("bursts", {})
-        for index, stop in enumerate(flight["stops"]):
-            if stop not in ids:
-                continue
-            if not stops or stops[-1] != stop:
-                stops.append(stop)
-            if index in found:  # it follows its stop, and stops merged here add up
-                bursts[len(stops) - 1] += found[index]
-        if len(stops) >= 2:
-            flight["stops"] = stops
-            if bursts and "channel:subagent" in ids:  # hiding the channel hides what it started
-                flight["bursts"] = [list(burst) for burst in sorted(bursts.items())]
-            kept_flights.append(flight)
-    return {"nodes": nodes, "links": links, "stats": stats, "built_at": now, **({"hours": hours} if hours else {}),
-            **({"flights": kept_flights} if kept_flights else {})}
+    return {"nodes": nodes, "links": links, "stats": stats, "built_at": time.time()}
 
 
 if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
@@ -477,9 +336,6 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
         g = build(d, public=True)
         assert not any("/" in str(v) for n in g["nodes"] for v in (n["id"], n["label"], *n["detail"].values())), "path leaked"
         assert not any("/" in l["source"] + l["target"] for l in g["links"]), "path leaked in a link"
-        assert "flights" not in g, "session flights leaked"
-        assert "hours" not in g and "hours" in build(d), "activity hours leaked"
-        assert all(n["idle"] is None for n in g["nodes"] if n["group"] not in ("tool", "skill"))
         assert {n["id"]: n["born"] for n in g["nodes"]}["tool:write"] == 0  # public: the day only
         assert {n["id"]: n["born"] for n in build(d)["nodes"]}["tool:write"] == 9
 
@@ -721,145 +577,7 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
                 assert born[key] is None, (key, born[key])
             assert born["tool:mixed"] == (day if public else day + 7)
             assert born["mix"] == born["channel:mix"] == (5 * day if public else 5 * day + 1)
-    with tempfile.TemporaryDirectory() as d:
-        now = time.time()
-        day = 86400
-        sdb = sqlite3.connect(Path(d) / "state.db")
-        sdb.executescript("create table sessions(id, source, cwd, started_at, tool_call_count);"
-                          "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp);")
-        sdb.execute("insert into sessions values (1,'cli','/x/app',?,0)", (now,))
-        rows = []
-        for name, age in [(str(n), n) for n in (0, 13, 14, 45, 400)] + [("future", -1)]:
-            for role in ("tool", "assistant"):
-                rows.append((role, name if role == "tool" else None,
-                             json.dumps([call(json.dumps({"name": name}))]) if role == "assistant" else None,
-                             now - (age + 0.25) * day))
-        for name, values in (("mixed", [now - 14.25 * day, "bad", b"bad", float("inf"), None]),
-                             ("text", ["bad"]), ("blob", [b"bad"]),
-                             ("infinite", [float("inf")]), ("null", [None])):
-            for value in values:
-                for role in ("tool", "assistant"):
-                    rows.append((role, name if role == "tool" else None,
-                                 json.dumps([call(json.dumps({"name": name}))]) if role == "assistant" else None, value))
-        sdb.executemany("insert into messages(session_id,role,tool_name,tool_calls,timestamp) values (1,?,?,?,?)", rows)
-        sdb.commit(); sdb.close()
-        for public in (False, True):
-            g = build(d, public=public)
-            idle = {n["id"]: n["idle"] for n in g["nodes"]}
-            for group in ("tool", "skill"):
-                for age in (0, 13, 14, 45, 400):
-                    expected = max(x for x in (0, 14, 30, 60) if x <= age) if public else age
-                    assert idle[f"{group}:{age}"] == expected
-                assert idle[f"{group}:future"] == 0
-                assert idle[f"{group}:mixed"] == 14
-                for name in ("text", "blob", "infinite", "null"):
-                    assert idle[f"{group}:{name}"] is None
-            assert all(n["idle"] is None for n in g["nodes"] if n["group"] not in ("tool", "skill"))
-            assert not public or all(n["idle"] is None or n["idle"] in (0, 14, 30, 60) for n in g["nodes"])
-
-    with tempfile.TemporaryDirectory() as d:  # activity by hour, on the local clock of any time zone
-        def at(month, hour, minute):  # month 1 and 7: with and without daylight saving, where there is one
-            return time.mktime((2025, month, 15, hour, minute, 0, 0, 0, -1))
-
-        def add(times):
-            sdb = sqlite3.connect(Path(d) / "state.db")
-            sdb.executemany("insert into messages values (null,'s','user',null,null,?)", [(t,) for t in times])
-            sdb.commit(); sdb.close()
-
-        sdb = sqlite3.connect(Path(d) / "state.db")
-        sdb.executescript("create table sessions(id, source, cwd, started_at, tool_call_count);"
-                          "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp);")
-        sdb.close()
-        assert "hours" not in build(d), "an empty history"
-        bad = ["bad", "1700000000", b"1700000000", float("inf"), float("-inf"), -1, -1e300, time.time() + 86400, None]
-        add(bad)
-        for public in (True, False):
-            assert "hours" not in build(d, public=public, active_hours=True), "no usable time"
-        add([0])  # the first usable time
-        assert build(d)["hours"] == [100 * (h == time.localtime(0).tm_hour) for h in range(24)]
-        sdb = sqlite3.connect(Path(d) / "state.db")
-        sdb.execute("delete from messages where timestamp = 0")
-        sdb.commit(); sdb.close()
-        add([at(1, 9, 30), at(7, 9, 30), at(1, 9, 0), int(at(7, 9, 59)), at(1, 14, 14), at(7, 14, 31),
-             at(1, 14, 46), at(1, 23, 59), at(7, 23, 45), at(7, 0, 0)])
-        expected = [0] * 24
-        expected[0], expected[9], expected[14], expected[23] = 25, 100, 75, 50
-        assert build(d)["hours"] == expected, build(d)["hours"]
-        assert build(d, active_hours=True)["hours"] == expected
-        assert "hours" not in build(d, public=True), "activity hours leaked"
-        assert build(d, public=True, active_hours=True)["hours"] == expected
-        sdb = sqlite3.connect(Path(d) / "state.db")
-        sdb.execute("delete from messages")
-        sdb.commit(); sdb.close()
-        add([at(1, 1, 0)] * 200 + [at(1, 2, 0)] * 201 + [at(1, 3, 0)])  # 200/201 rounds to 100
-        hours = build(d)["hours"]
-        assert hours[1:3] == [99, 100] and hours.count(100) == 1, hours
-    with tempfile.TemporaryDirectory() as d:
-        db = sqlite3.connect(Path(d) / "state.db")
-        db.executescript("create table sessions(id, source, cwd, started_at, tool_call_count);"
-                         "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp);")
-        db.execute("insert into sessions values ('session-secret','cli','',1,5)")
-        db.executemany("insert into messages(session_id,role,tool_name,timestamp) values ('session-secret','tool',?,1)",
-                       [(x,) for x in ("read", "read", "write", "patch", "read")])
-        db.commit(); db.close()
-        assert build(d)["flights"][0]["stops"] == ["tool:read", "tool:write", "tool:patch", "tool:read"]
-        assert build(d, hide=("write",))["flights"][0]["stops"] == ["tool:read", "tool:patch", "tool:read"]
-        assert "flights" not in build(d, public=True)
-        assert build(d, public=True, flights=True)["flights"][0]["stops"] == ["tool:read", "tool:write", "tool:patch", "tool:read"]
-    with tempfile.TemporaryDirectory() as d:  # caps, filtering, titles, ordering and public privacy
-        db = sqlite3.connect(Path(d) / "state.db")
-        db.executescript("create table sessions(id, source, cwd, started_at, tool_call_count, title);"
-                         "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp);")
-        for i in range(12):
-            sid = "secret-session-%d" % i
-            db.execute("insert into sessions values (?, ?, ?, ?, ?, ?)", (sid, "cli", "", i + 1, 500, "secret title " + "x" * 100))
-            seq = ["a", "a", "b", "a"] if i != 11 else ["a", "a", "b"] * 210
-            db.executemany("insert into messages(session_id,role,tool_name,timestamp) values (?, ?, ?, ?)",
-                           [(sid, "tool", name, 1) for name in seq])
-        db.execute("insert into sessions values (?, ?, ?, ?, ?, ?)", ("few-calls", "cli", "", 13, 4, "few"))
-        db.execute("insert into sessions values (?, ?, ?, ?, ?, ?)", ("limit-test", "api", "", 12, 2100, None))
-        db.executemany("insert into messages(session_id,role,tool_name,timestamp) values (?, ?, ?, ?)",
-                       [("limit-test", "tool", "a", 1)] * 2000 + [("limit-test", "tool", "b", 1)])
-        for sid, started in [("bad", "123"), ("negative", -1), ("infinity", float("inf")), ("future", time.time() + 10000)]:
-            db.execute("insert into sessions values (?, ?, ?, ?, ?, ?)", (sid, "cli", "", started, 5, sid))
-        db.execute("alter table sessions add column rank")
-        db.execute("update sessions set rank=999")  # not the window's rank
-        db.commit(); db.close()
-        private = build(d)
-        assert len(private["flights"]) == 10
-        assert [f["started"] for f in private["flights"]] == list(range(12, 2, -1))
-        assert len(private["flights"][0]["title"]) == 80 and len(private["flights"][0]["stops"]) == 200
-        assert private["flights"][0]["cut"] is True
-        assert private["flights"][1]["stops"] == ["tool:a", "tool:b", "tool:a"]
-        assert "cut" not in private["flights"][1]
-        public = build(d, public=True, flights=True)
-        assert all(set(f) <= {"channel", "stops", "cut"} for f in public["flights"])
-        assert "secret-session" not in json.dumps(public) and "secret title" not in json.dumps(public)
-        assert "flights" not in build(d, public=True)
-        assert "flights" not in build(d, hide=("a", "b"))
-        assert "flights" not in build(d, hide=("cli",))
-    with tempfile.TemporaryDirectory() as d:  # both limits and filtering a cut flight
-        db = sqlite3.connect(Path(d) / "state.db")
-        db.executescript("create table sessions(id, source, cwd, started_at, tool_call_count);"
-                         "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp);")
-        cases = {
-            "over": ["patch"] + ["terminal"] * 1500 + ["browser"] * 900 + ["email"],
-            "exact": ["patch"] + ["terminal"] * 1500 + ["browser"] * 499,
-            "repeats": ["tool%d" % i for i in range(200)] + ["tool199"] * 10,
-        }
-        for channel, tools in cases.items():
-            db.execute("insert into sessions values (?, ?, '', 1, ?)", (channel, channel, len(tools)))
-            db.executemany("insert into messages(session_id,role,tool_name,timestamp) values (?, 'tool', ?, 1)",
-                           [(channel, tool) for tool in tools])
-        db.commit(); db.close()
-        by_channel = {f["channel"]: f for f in build(d)["flights"]}
-        assert by_channel["over"]["stops"] == ["tool:patch", "tool:terminal", "tool:browser"]
-        assert by_channel["over"].get("cut") is True, "more than 2000 tool messages must be cut"
-        assert "cut" not in by_channel["exact"], "exactly 2000 tool messages is complete"
-        assert len(by_channel["repeats"]["stops"]) == 200 and "cut" not in by_channel["repeats"]
-        hidden = {f["channel"]: f for f in build(d, hide=("terminal",))["flights"]}
-        assert hidden["over"]["stops"] == ["tool:patch", "tool:browser"] and hidden["over"]["cut"] is True
-    with tempfile.TemporaryDirectory() as d:  # compaction copies, including the flight limits
+    with tempfile.TemporaryDirectory() as d:  # compaction copies
         db = sqlite3.connect(Path(d) / "state.db")
         db.executescript("create table sessions(id, source, cwd, started_at, tool_call_count);"
                          "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp, tool_call_id);")
@@ -883,18 +601,6 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
         assert {l["target"]: l["count"] for l in g["links"] if l["kind"] == "uses-tool"} == {"tool:a": 4, "tool:b": 4}
         assert [(l["source"], l["target"], l["count"]) for l in g["links"] if l["kind"] == "flow"] == [
             ("tool:a", "tool:b", 2), ("tool:b", "tool:a", 1)]
-        assert g["flights"][0]["stops"] == ["tool:a", "tool:b", "tool:a", "tool:b"]
-        assert g["hours"][time.localtime(7200).tm_hour] == 14
-        db = sqlite3.connect(Path(d) / "state.db")
-        for sid, n in [("exact", 2000), ("over", 2001)]:
-            db.execute("insert into sessions values (?, ?, \"/x/app\", 1, ?)", (sid, sid, n))
-            batch = [(sid, "tool", "b" if i == 0 else "a", None, 10000 + i, "same") for i in range(n)]
-            db.executemany(insert, batch)
-            db.executemany(insert, batch[:100])
-        db.commit(); db.close()
-        flights = {f["channel"]: f for f in build(d)["flights"]}
-        assert "cut" not in flights["exact"] and flights["exact"]["stops"] == ["tool:b", "tool:a"]
-        assert flights["over"]["cut"] is True
     with sqlite3.connect(":memory:") as db:  # bad timestamps and absent call ids
         db.execute("create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp, tool_call_id)")
         rows = [("s", "tool", "a", None, t, "id") for t in (None, None, "bad", "bad", float("inf"), float("inf"), 1, 1, 2)]
@@ -907,174 +613,4 @@ if __name__ == "__main__":  # self-check: python3 dashboard/galaxy_graph.py
         assert db.execute("select count(*) from " + _unique_messages(columns - {"tool_call_id"}, "tool")).fetchone()[0] == 9
         assert db.execute("select count(*) from " + _unique_messages(columns - {"tool_call_id"}, "assistant")).fetchone()[0] == 8
         assert db.execute("select count(*) from " + _unique_messages(columns - {"tool_call_id"}, "message")).fetchone()[0] == 17
-    with tempfile.TemporaryDirectory() as d:  # sub-agents: a count at the stop where each was started
-        def history(parents, children, ids=True):
-            (Path(d) / "state.db").unlink(missing_ok=True)
-            db = sqlite3.connect(Path(d) / "state.db")
-            db.executescript(
-                "create table sessions(id, source, cwd, started_at, tool_call_count, title, parent_session_id);"
-                "create table messages(id integer primary key, session_id, role, tool_name, tool_calls, timestamp,"
-                " content, tool_call_id);")
-            # An event: "tool", done(...) for a result with a call id, or (time, tool_calls) of an assistant message.
-            for sid, events in parents.items():
-                db.execute("insert into sessions values (?,?,'',1,5,null,null)", (sid, sid))
-                db.executemany(
-                    "insert into messages(session_id,role,tool_name,tool_calls,timestamp,content,tool_call_id)"
-                    " values (?,?,?,?,?,?,?)",
-                    [(sid, "tool", e, None, 1, None, None) if isinstance(e, str) else
-                     (sid, "tool", e[0], None, e[2], None, e[1]) if isinstance(e, list) else
-                     (sid, "assistant", None, e[1], e[0], "delegate_task", None) for e in events])
-            if not ids:
-                db.execute("alter table messages drop column tool_call_id")
-            for i, (parent, started) in enumerate(children):
-                db.execute("insert into sessions values (?,'subagent','',?,0,?,?)",
-                           (f"child-id-{i}", started, f"child title {i}", parent))
-            db.commit(); db.close()
-
-        def flown(**options):
-            return {f["channel"]: f for f in build(d, **options).get("flights", [])}
-
-        def bursts(**options):
-            return {channel: f["bursts"] for channel, f in flown(**options).items() if "bursts" in f}
-
-        def delegate(at, *ids):  # one message; an id that is a dict gives the call's id fields as they are
-            fields = [i if isinstance(i, dict) else {"id": i} for i in ids] or [{}]
-            return at, json.dumps([dict(call("{}", "delegate_task"), **f) for f in fields])
-
-        def done(call_id, at, tool="delegate_task"):
-            return [tool, call_id, at]
-
-        mention = json.dumps([call('{"command": "grep delegate_task"}', "terminal")])
-        history({"p": ["read", delegate(100), "delegate_task", "write",
-                       delegate(200), "delegate_task", "patch",
-                       delegate(9000), "delegate_task", "read", (9500, mention), (9500, None), "email",
-                       delegate(9700), "delegate_task"]},
-                [("p", 102), ("p", 103), ("p", 104),  # after their result, as background work starts
-                 ("p", 201), ("p", 9600),  # the mention at 9500 is no call: this belongs to 9000
-                 ("p", 50), ("nobody", 102)])
-        for public in (True, False):
-            assert bursts(public=public, flights=True) == {"p": [[1, 3], [3, 1], [5, 1]]}, bursts(public=public, flights=True)
-        assert [flown()["p"]["stops"][i] for i in (1, 3, 5)] == ["tool:delegate_task"] * 3
-        history({"p": ["read", delegate(100), "delegate_task", "write"]}, [("p", 101)])
-        assert bursts() == {"p": [[1, 1]]}
-        db = sqlite3.connect(Path(d) / "state.db")
-        db.execute("update messages set timestamp = 7300 where role = 'tool'")  # a result hours after the start
-        db.commit(); db.close()
-        assert bursts() == {"p": [[1, 1]]}
-        g = build(d, public=True)
-        assert "flights" not in g and not re.search("child.id|child title", json.dumps(g))
-        for public in (True, False):
-            g = build(d, public=public, flights=True)
-            assert not re.search("child.id|child title", json.dumps(g))
-        assert set(build(d, public=True, flights=True)["flights"][0]) == {"channel", "stops", "bursts"}
-
-        two = ["x", delegate(10), "delegate_task", "read", delegate(20), "delegate_task", "write",
-               delegate(30), "delegate_task"]
-        history({"p": two}, [("p", 11), ("p", 12), ("p", 21)] + [("p", 31)] * 4)
-        assert bursts() == {"p": [[1, 2], [3, 1], [5, 4]]}
-        assert bursts(hide=["read"]) == {"p": [[1, 3], [3, 4]]}, bursts(hide=["read"])
-        assert bursts(hide=["x"]) == {"p": [[0, 2], [2, 1], [4, 4]]}
-        for hidden in ("delegate_task", "subagent"):
-            assert flown(hide=[hidden]) and not bursts(hide=[hidden]), hidden
-            assert not bursts(public=True, flights=True, hide=[hidden]), hidden
-
-        # Beyond a limit, or with no result yet, a sub-agent is left out: never moved to an earlier call.
-        early = [delegate(10), "delegate_task"]
-        late = [delegate(20), "delegate_task"]
-        history({"rows": early + ["a"] * 1999 + late,
-                 "straddle": early + ["a"] * 1998 + [delegate(20), "a", "delegate_task"],
-                 "stops": early + ["a", "b"] * 99 + ["a"] + late,
-                 "exact": early + ["a", "b"] * 99 + late,
-                 "running": early + ["a", delegate(20)]},
-                [(sid, at) for sid in ("rows", "straddle", "stops", "exact", "running") for at in (11, 21)])
-        assert bursts() == {"rows": [[0, 1]], "straddle": [[0, 1]], "stops": [[0, 1]],
-                            "exact": [[0, 1], [199, 1]], "running": [[0, 1]]}, bursts()
-
-        # Odd values in the columns read here add nothing and break nothing.
-        call_json = delegate(0)[1]
-        history({"p": ["read", delegate(10), "delegate_task", (20, call_json[:-3]), (20, "delegate_task"),
-                       (20, b"delegate_task"), (20, 7), (20, '["delegate_task", null, {"function": "delegate_task"}]'),
-                       ("bad", call_json), (None, call_json), (float("inf"), call_json), (b"1", call_json),
-                       "delegate_task", "write"]},
-                [("p", t) for t in (11, "21", b"21", float("inf"), float("-inf"), -1, None, time.time() + 10000)]
-                + [(parent, 11) for parent in (None, b"p", 1, 1.5, float("inf"), "P")])
-        db = sqlite3.connect(Path(d) / "state.db")
-        db.execute("insert into sessions values ('other','cli','',11,0,null,'p')")  # continued, not delegated
-        db.execute("insert into sessions values ('odd',cast(x'73eda080' as text),'',11,0,null,cast(x'70eda080' as text))")
-        db.commit(); db.close()
-        for public in (True, False):
-            g = build(d, public=public, flights=True)
-            json.dumps(g, allow_nan=False)
-            assert g["flights"][0]["bursts"] == [[1, 1]], g["flights"]
-        db = sqlite3.connect(Path(d) / "state.db")  # an older store: no parent_session_id
-        db.execute("alter table sessions rename column parent_session_id to unused")
-        db.commit(); db.close()
-        assert flown() and not bursts()
-
-        def placed(events, *started, **options):
-            history({"p": events}, [("p", t) for t in started], **options)
-            return bursts().get("p")
-
-        # Compaction stores a stretch again, with new ids and the old times.
-        stretch = [delegate(10, "a"), done("a", 11), done("w", 13, "write"), delegate(20, "b"), done("b", 21)]
-        later = [done("r", 29, "read"), delegate(30, "c"), done("c", 31)]
-        for times in (1, 2, 3):  # as stored, copied once, copied twice
-            got = placed(["read"] + stretch * times + later, 12, 14, 22, 25, 32)
-            assert got == [[1, 2], [3, 2], [5, 1]], (times, got)
-        # Id order is not time order: here the earlier call's rows were stored after the later one's.
-        stored_late = ["x", delegate(20, "b"), done("b", 21), "read", delegate(10, "a"), done("a", 11)]
-        assert placed(stored_late, 12, 13, 22) == [[1, 1], [3, 2]]
-        # Results in the opposite order: each call's own id says which is which.
-        crossed = ["x", delegate(10, "a"), delegate(20, "b"), done("b", 21), "read", done("a", 22)]
-        assert placed(crossed, 11, 12, 23) == [[1, 1], [3, 2]]
-        assert placed(crossed, 11, 12, 23, ids=False) == [[1, 3]]  # no tool_call_id: the first result after
-        # One message with two calls: the first result of either, whichever id is listed first.
-        for named in (("a", "b"), ("b", "a"), ({"call_id": "b"}, {"id": "a", "call_id": "z"})):
-            pair = ["x", delegate(5, "z"), delegate(10, *named), done("z", 6), "read", done("b", 11), "write",
-                    done("a", 12)]
-            assert placed(pair, 10, 11, 12) == [[3, 3]], named
-        # The same id on every call, as some local models give: only a result after the message counts.
-        same = [delegate(10, "k"), done("k", 11), "read", delegate(20, "k"), done("k", 21)]
-        assert placed(["x"] + same + same, 12, 22, 22) == [[1, 1], [3, 2]]  # copied too
-        assert placed(["x"] + same, 12, 22, 22, ids=False) == [[1, 1], [3, 2]]
-        # No result with the call's id: left out, not moved to another call's. No id in the message: the first after.
-        assert placed(["x", delegate(10, "a"), delegate(20, "b"), done("b", 21)], 11, 21) == [[1, 1]]
-        assert placed(["x", delegate(10, "a"), done(b"a", 11)], 11) is None
-        for named in ((), ("",), (5,)):
-            assert placed(["x", delegate(10, *named), done("a", 11)], 11) == [[1, 1]], named
-        # A copy saved with a new time counts as a call of its own, so what started after that time is its.
-        original, copy = [delegate(10, "a"), done("a", 11)], delegate(50, "a")
-        assert placed(["x"] + original + ["read", copy, done("a", 51)], 12, 60) == [[1, 1], [3, 1]]
-        assert placed(["x"] + original + ["read", copy, done("a", 11)], 12, 60) == [[1, 1]]  # no result of its own
-
-        # An id that is not text is no id: `call_id` if that is text, else the first result after the message.
-        for odd in ({"x": 1}, [1]):
-            assert placed(["x", delegate(10, {"id": odd}), done("a", 11)], 11) == [[1, 1]], odd
-            assert placed(["x", delegate(10, {"call_id": odd}), done("a", 11)], 11) == [[1, 1]], odd
-            named = [delegate(10, {"id": odd, "call_id": "b"}), done("z", 6), "read", done("b", 11)]
-            assert placed(["x", delegate(5, "z")] + named, 10) == [[3, 1]], odd
-
-        # A sub-agent's session "p" continued by compaction: the continuation looks like a sub-agent it started.
-        def rotated(configs, ended="compression", without=None):
-            history({"p": ["x", delegate(10, "a"), done("a", 11)]}, [("p", 12)] * len(configs))
-            db = sqlite3.connect(Path(d) / "state.db")
-            db.executescript("alter table sessions add column end_reason;"
-                             "alter table sessions add column model_config;")
-            db.execute("update sessions set source='subagent', parent_session_id='g', end_reason=? where id='p'",
-                       (ended,))
-            db.executemany("update sessions set model_config=? where id=?",
-                           [(config, f"child-id-{i}") for i, config in enumerate(configs)])
-            if without:
-                db.execute(f"alter table sessions drop column {without}")
-            db.commit(); db.close()
-            return bursts().get("subagent")
-
-        real, inherited = '{"_delegate_from": "p"}', '{"_delegate_from": "g"}'
-        assert rotated([real, inherited]) == [[1, 1]]
-        unmarked = [None, "", "{}", '{"_delegate_from": null}', real[:-1], "[1]", '"p"', 7, b"\xff"]
-        assert rotated([real] + unmarked) == [[1, 1]]
-        assert rotated([real, inherited], without="model_config") is None
-        for ended in (None, "agent_close"):
-            assert rotated([real, inherited, None, real[:-1]], ended) == [[1, 4]], ended
-        assert rotated([real, inherited, None], without="end_reason") == [[1, 3]]
     print("galaxy_graph: ok")

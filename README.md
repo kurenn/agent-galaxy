@@ -49,7 +49,7 @@ Hermes notes that `agent_galaxy.name` is not one of its own keys and saves it an
 plugin reads it.
 
 The data comes from `GET /api/plugins/agent-galaxy/graph`, which sits behind the dashboard's
-login like every plugin route. It includes memory fact text and session titles, so treat it as private.
+login like every plugin route. It includes memory fact text, so treat it as private.
 
 ## Static site
 
@@ -64,23 +64,11 @@ Upload `galaxy-site/` to any static host. It must be served over HTTP(S) — the
 **What a public export contains:** tool, skill, project, channel and memory-entity *names*
 (entity names capped at 48 characters), and all counts. It leaves out memory fact text and
 full project paths, and cuts a path inside a memory name to its last folder or file name.
-It also leaves out activity by hour unless you add `--active-hours`, which makes the core pulse
-there too. That puts `hours` in `graph.json`: for each hour of the day, its messages over the whole
-history as a percentage of the busiest hour's. It reveals when the agent is busy, and so can show
-when someone works and sleeps.
 It also includes the day (not the time) each star was first seen, which Replay uses, and the time
-the export was built (`built_at` in `graph.json`). For each tool and skill it also says roughly
-how long it has been unused: under 14 days, or at least 14, 30 or 60. Flights are omitted unless
-`--flights` is given; that publishes ordered tool paths within individual sessions and their
-channels, and how many sub-agents each delegating stop started, though not titles or start times.
-Those numbers carry no sub-agent's id, title, time, model or goal; sub-agent sessions are also
-flights of the `subagent` channel, like any other session. Flights are listed newest first within
-each channel, so their relative order is visible.
+the export was built (`built_at` in `graph.json`).
 
-`--private` adds the fact text, full paths, exact first-seen times, exact numbers of unused days
-and activity by hour (memory names stay capped at 48 characters); it and the dashboard also include
-session titles (up to 80 characters) and start times for flights. Only use private exports behind
-your own auth. `--flights` does not change a private export.
+`--private` adds the fact text, full paths and exact first-seen times (memory names stay capped at
+48 characters); only use it for a page behind your own auth.
 
 Read `graph.json` before publishing it — entity names come from your agent's memory and can
 name people or clients. `--min-facts 2` keeps only entities with at least two facts, which
@@ -91,8 +79,7 @@ also drops most of the noise; `--hide "name,other"` leaves out stars by name, of
 the shortened label on the page. It matches whole names only, and splits on commas, so a name
 containing a comma cannot be hidden this way. The agent's own name (set with `--name`) and the
 five group hubs cannot be hidden. A name that matches nothing is reported on stderr, unless
-`--min-facts` had already dropped it; check those before publishing. `--hide` does not change session
-titles in a private export.
+`--min-facts` had already dropped it; check those before publishing.
 
 ## What you are looking at
 
@@ -107,24 +94,7 @@ titles in a private export.
 
 Hermes stores some messages again when it compacts a long session in place; each counts once here,
 unless the copy was saved with a new time. Copies carried into a new session
-(`compression.in_place: false`) still count. This also applies to flights and activity by hour.
-
-Tools and skills glow less after seven days without use, reaching their dimmest after 60 days;
-colour and size stay the same. Other stars do not fade. Hovering over or clicking a tool or skill
-unused for 14 days or more says how long it has been unused, counted to today even during a replay.
-A public export has only rough ages (0, 14, 30 or 60 days), so its stars start to dim at 14 days and
-can look brighter than their real age, in Replay too.
-
-![The same galaxy 40 days earlier and today: unused tools and skills have dimmed](docs/fading.jpg)
-
-The glow around the core runs through the agent's day every 12 seconds, midnight to midnight: small
-and faint at quiet hours, largest and brightest at the busiest. It counts all messages in the whole
-history by the local time of the machine that builds the graph, so a server or container set to UTC
-shows UTC. Clicking the core names the busiest hour (the first after midnight if several tie). If your
-system asks for reduced motion, the glow keeps one size and brightness. A public export has neither
-the pulse nor the busiest hour unless it was made with `--active-hours`.
-
-![The core's glow at a quiet hour and at the busiest hour](docs/pulse.jpg)
+(`compression.in_place: false`) still count.
 
 Animated links: tool → next tool (top 150 sequences), project → its top 6 tools and skills,
 channel → project. Static links: memory entities that share a fact, and entities whose name
@@ -133,36 +103,8 @@ from the top bar; the choice is remembered per browser.
 
 **Replay** plays the galaxy forming one day at a time, from the first day anything was seen
 to today; drag the slider to stop on any day. Each star appears on the day it was first used
-(memory entities on the day they were created), at its present size. Fading shows the estimated
-age as of each replay day. **Save image** downloads the current view as a PNG.
-
-**Fly a session** sends a comet through the tool stars a session used, in order. For each channel it
-lists the ten newest sessions with at least five tool calls, if at least two stops remain in the graph.
-A flight covers the session's first 2,000 tool results and at most 200 stops; repeats in a row are
-one stop, and hidden tools are skipped. When either limit leaves something out, the counter says so, for
-example "12 of the first 200". With reduced motion there is no glide and no tail: the light stays on
-each star for 0.6 seconds. Public exports have flights only with `--flights`; private views also show
-session titles and local start dates.
-
-![A comet flying between two tools](docs/comet.jpg)
-
-Where the session started sub-agents, the `delegate_task` star bursts as the comet reaches it: one
-spark per sub-agent, up to 24, flying out and fading over 1.2 seconds. The counter says how many,
-for example "3 sub-agents", with the full number when there are more than 24. A sub-agent belongs to
-the session's last `delegate_task` call made at or before its start, and counts at that call's own
-result, matched by its call id; where the call or the database records no id, at the first
-`delegate_task` result after the call. Calls made in one message count together, at the first of
-their results. A sub-agent is left out if there is no such call or result, if that result is beyond
-the flight's limits above, or if the database does not record which session started it. Hiding
-`delegate_task` or the `subagent` channel with `--hide` removes every burst. With reduced motion
-there are no sparks, only the number.
-
-When compaction closes a session and continues it in a new one, the new one is not counted as a
-sub-agent: for a session closed that way, only sub-agents that Hermes marked as started by it count,
-so one without that mark, or with a wrong one, is left out. A database that does not record why
-sessions ended cannot tell them apart, and there such a continuation can still be counted.
-
-![Red sparks flying out from the delegate_task star](docs/supernova.jpg)
+(memory entities on the day they were created), at its present size. **Save image** downloads
+the current view as a PNG.
 
 On an exported site, clicking a star puts it in the URL, so a link like
 `https://your-site/#skill:github-pr-workflow` opens with that star in view. Projects are keyed
@@ -202,7 +144,7 @@ Large histories make the first graph build after a restart slow (seconds) while 
 
 ## Before you install
 
-- **Reads outside its own data:** `state.db` (sessions, including titles, and messages) and the holographic
+- **Reads outside its own data:** `state.db` (sessions and messages) and the holographic
   memory store `memory_store.db` in your Hermes home, read-only; the plugin never writes.
 - **Network:** the dashboard tab and the static page load 3d-force-graph 1.80.1 from
   `cdn.jsdelivr.net`, pinned by Subresource Integrity, so the browser refuses any other bytes.

@@ -139,7 +139,7 @@ independent signals. Keep entries short, because they are found by plain-text se
   as used today.
 - **Scope:** `dashboard/galaxy_graph.py`, `dashboard/dist/index.js`, public exports
 - **Evidence:** this change
-- **Status:** active
+- **Status:** superseded by 2026-12-26 — Remove the four galaxy effects
 
 ## 2026-12-25 — Pulse the core with activity by local hour
 
@@ -151,7 +151,7 @@ independent signals. Keep entries short, because they are found by plain-text se
   asks pages to drop.
 - **Scope:** `dashboard/galaxy_graph.py`, `export.py`, `dashboard/dist/index.js`, public exports
 - **Evidence:** this change
-- **Status:** active
+- **Status:** superseded by 2026-12-26 — Remove the four galaxy effects
 
 ## 2026-12-25 — Session flights in the graph
 
@@ -163,18 +163,18 @@ independent signals. Keep entries short, because they are found by plain-text se
   the existing cache and works in static exports without a second route.
 - **Scope:** `dashboard/galaxy_graph.py`, `export.py`, `dashboard/dist/index.js`
 - **Evidence:** this change
-- **Status:** active
+- **Status:** superseded by 2026-12-26 — Remove the four galaxy effects
 
 ## 2026-12-25 — Count compaction copies once
 
 - **Decision:** Keep the first tool result per session, call id, tool name and finite numeric timestamp;
-  keep the first assistant message per session, role, timestamp and tool calls. Message totals and
-  hours use session, role, timestamp, call id and tool name. Missing or empty call ids do not identify
+  keep the first assistant message per session, role, timestamp and tool calls. Message totals use
+  session, role, timestamp, call id and tool name. Missing or empty call ids do not identify
   tool copies; without the column no rows are considered copies.
 - **Why:** Call ids alone can repeat for real calls. Neither `active` nor `compacted` distinguishes
   work that happened from work that did not, and older databases lack those columns. Copies with a
   new timestamp still count. Copies carried into a new session also count. In-memory temporary tables
-  reuse deduplicated tool results in one pass instead of three and avoid sorting message text or other
+  reuse deduplicated tool and skill rows across their queries and avoid sorting message text or other
   unused columns.
 - **Scope:** `dashboard/galaxy_graph.py`
 - **Evidence:** this change
@@ -200,4 +200,14 @@ independent signals. Keep entries short, because they are found by plain-text se
   has to be exact.
 - **Scope:** `dashboard/galaxy_graph.py`, `dashboard/dist/index.js`, public exports
 - **Evidence:** this change
+- **Status:** superseded by 2026-12-26 — Remove the four galaxy effects
+
+## 2026-12-26 — Remove the four galaxy effects
+
+- **Decision:** Remove dying stars, the pulsar, session flights and sub-agent bursts; keep the
+  compaction count fix. Show the owner a rough version before building a visual effect in full.
+- **Why:** The owner tried all four on his galaxy and did not like them. They added code, export
+  flags and privacy text to maintain, and had not reached the Hermes catalog.
+- **Scope:** `dashboard/galaxy_graph.py`, `dashboard/dist/index.js`, `export.py`, documentation
+- **Evidence:** owner feedback; this change
 - **Status:** active
